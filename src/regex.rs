@@ -12,10 +12,11 @@ use pyo3::marker::Ungil;
 use pyo3::prelude::*;
 use pyo3::types::PyGenericAlias;
 use pyo3::types::{PyAny, PyBytes, PyDict, PyList, PyString, PyTuple, PyType};
+use regex_automata::{Anchored, Input, MatchKind, meta, util::captures::Captures, util::syntax};
 
 use crate::error;
 use crate::flags;
-use crate::match_::{Endpos, Match, Spans};
+use crate::match_::{Match, Spans};
 use crate::prefilter::{self, Prefilter};
 use crate::retry::RetryEngine;
 use crate::template;
@@ -54,6 +55,13 @@ pub struct Regex {
     /// `None` means the variant could not be built and the span-check
     /// fallback is used instead.
     anchored: OnceLock<Option<Inner>>,
+    /// Lazily built copy of the engine that can be asked for a match
+    /// starting exactly at a position (`match`/`prefixmatch` and the
+    /// scanner's `match`), with the text before that position still
+    /// visible to `^`, `\b` and the other look-around assertions. The
+    /// `regex` crate has no such search, so this is the `regex-automata`
+    /// engine it wraps, built from the same source and configuration.
+    start_anchored: OnceLock<meta::Regex>,
     /// Lazily built must-advance engine for CPython >=3.7 zero-width
     /// iteration (see `cpython_step`); built on the first empty
     /// match ever encountered. `None` = not yet built or failed to
@@ -208,19 +216,32 @@ fn to_py_spans(s: &str, ascii: bool, start: (usize, usize), spans: &mut [Option<
     }
 }
 
-/// Byte bounds of the `[pos, endpos)` window in `s` (Python char
-/// indices), from a single left-to-right walk that stops at the
-/// farther of the two indices; `endpos=None` and `pos=0` walk nothing.
-/// Unreached indices clamp to the text end, and `endpos < pos` yields
-/// `None`, exactly like `window`.
-fn window_bytes(s: &str, pos: usize, endpos: Option<usize>) -> Option<(usize, usize)> {
+/// Byte bounds `(start, end)` of the `[pos, endpos)` window in `s`, and
+/// the character index of `start` (the count `to_py_spans` and the
+/// per-match loops begin from), for a haystack whose UTF-8 view `s` is
+/// the text. `ascii` means one character is one byte, so the bounds are
+/// the clamped indices themselves and nothing is walked. Otherwise a
+/// single left-to-right walk stops at the farther of the two indices;
+/// `endpos=None` and `pos=0` walk nothing. Unreached indices clamp to the
+/// text end, and `endpos < pos` yields `None`, exactly like `window`.
+fn text_window(
+    s: &str,
+    ascii: bool,
+    pos: usize,
+    endpos: Option<usize>,
+) -> Option<(usize, usize, usize)> {
+    if ascii {
+        return window(pos, endpos, s.len()).map(|(pb, eb)| (pb, eb, pb));
+    }
     let far = endpos.map_or(pos, |e| pos.max(e));
     let mut pb = if pos == 0 { Some(0) } else { None };
     // `endpos = 0` is the one bound the walk below cannot discover,
     // because the walk is skipped when nothing is farther than 0.
     let mut eb = if endpos == Some(0) { 0 } else { s.len() };
+    let mut seen = 0;
     if far > 0 {
         for (i, (b, _)) in s.char_indices().enumerate() {
+            seen = i + 1;
             if i == pos {
                 pb = Some(b);
             }
@@ -232,7 +253,10 @@ fn window_bytes(s: &str, pos: usize, endpos: Option<usize>) -> Option<(usize, us
             }
         }
     }
-    window(pb.unwrap_or(s.len()), Some(eb), s.len())
+    // A `pos` past the last character clamps to the text end, whose
+    // character index is the whole walk's count.
+    let pc = if pb.is_some() { pos } else { seen };
+    window(pb.unwrap_or(s.len()), Some(eb), s.len()).map(|(pb, eb)| (pb, eb, pc))
 }
 
 fn next_boundary(s: &str, at: usize) -> usize {
@@ -272,15 +296,16 @@ where
 /// the haystack is.
 ///
 /// `FindIter`, the scanners, `split` and `sub` ask the engine for one
-/// match at a time. A step's scan normally ends a few bytes past the
-/// previous match, so the handoff cannot be paid back: an uncontended
-/// detach/attach costs tens of nanoseconds per step on a 160 KB
-/// document (measured), and under GIL contention a handoff convoys the
-/// lock for microseconds, which is why ADR-0014 found per-scan
-/// detaching catastrophic there. Whole-window scans (`search`, `match`,
-/// `fullmatch`, `findall`) still pass through `maybe_detach` once,
-/// where the scan really does cover the window and the GIL can be
-/// released for its duration.
+/// match at a time, and so does the anchored `match`. A step's scan
+/// normally ends a few bytes past the previous match (for `match`, where
+/// the pattern stops matching at the start position), so the handoff
+/// cannot be paid back: an uncontended detach/attach costs tens of
+/// nanoseconds per step on a 160 KB document (measured), and under GIL
+/// contention a handoff convoys the lock for microseconds, which is why
+/// ADR-0014 found per-scan detaching catastrophic there. Whole-window
+/// scans (`search`, `fullmatch`, `findall`) still pass through
+/// `maybe_detach` once, where the scan really does cover the window and
+/// the GIL can be released for its duration.
 fn per_step<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
@@ -346,6 +371,28 @@ where
     }
 }
 
+/// One step of the scanner's anchored `match`, which asks for a match
+/// starting exactly at the cursor. After an empty match the cursor stays
+/// put and the next call must produce a non-empty match there (CPython's
+/// must-advance rule), which is the retry engine's anchored query.
+/// `None` ends the scanner, like `SRE_Scanner.match`: any miss leaves it
+/// with no cursor.
+fn anchored_step<M>(
+    hay: &[u8],
+    scan: usize,
+    pending: &mut Option<usize>,
+    retry: Option<&RetryEngine>,
+    match_at: M,
+) -> Option<Spans>
+where
+    M: FnOnce(usize) -> Option<Spans>,
+{
+    match pending.take() {
+        Some(p) => retry.and_then(|r| r.retry(hay, p, hay.len())),
+        None => match_at(scan),
+    }
+}
+
 /// Like `cpython_step`, but appends the match's group spans to a flat
 /// buffer instead of returning a fresh `Vec` per match. This is the
 /// `findall` path: one allocation for the whole scan, not one per
@@ -384,6 +431,36 @@ fn advance_after(spans: &[Option<(usize, usize)>], scan: &mut usize) -> Option<u
         *scan = se;
         None
     }
+}
+
+/// A Python `pos` argument as a window start: `re` reads it as a
+/// `Py_ssize_t` (so a larger int is an `OverflowError`) and treats a
+/// negative one as 0.
+fn window_start(pos: isize) -> usize {
+    pos.max(0) as usize
+}
+
+/// A Python `endpos` argument as a window end: `re` reads it as a
+/// `Py_ssize_t` (so a larger int is an `OverflowError`) and treats a
+/// negative one as 0.
+fn window_end(endpos: Option<isize>) -> Option<usize> {
+    endpos.map(|e| e.max(0) as usize)
+}
+
+/// The `endpos` a `Match` reports, fixed when it is built as `re` does:
+/// the text length when none was given, else clamped to it.
+fn clamp_endpos(endpos: Option<usize>, len: usize) -> usize {
+    endpos.map_or(len, |e| e.min(len))
+}
+
+/// `clamp_endpos` for a `str` haystack, whose length in characters is read
+/// from the object in O(1) (no UTF-8 view, so no cache fill, and a lone
+/// surrogate counts as the one character it is).
+fn text_endpos(string: &Bound<'_, PyAny>, endpos: Option<usize>) -> PyResult<usize> {
+    Ok(clamp_endpos(
+        endpos,
+        string.cast::<PyString>()?.code_point_len()?,
+    ))
 }
 
 /// Clamp a scan window like CPython: pos and endpos are both clamped
@@ -812,6 +889,7 @@ impl Regex {
             groups,
             names,
             anchored: OnceLock::new(),
+            start_anchored: OnceLock::new(),
             retry: OnceLock::new(),
             first: OnceLock::new(),
             empty: OnceLock::new(),
@@ -931,8 +1009,59 @@ impl Regex {
             .as_ref()
     }
 
+    /// The lazily built start-anchored engine (see the `start_anchored`
+    /// field). Configured like the `regex` crate configures its own
+    /// engine for a `str` or `bytes` pattern, so both agree on every
+    /// match.
+    ///
+    /// The engine accepted this pattern under this configuration, so the
+    /// build cannot fail unless the two configurations have drifted
+    /// apart; that is reported as an error rather than answered. A failed
+    /// build is not cached: the next call builds again.
+    fn start_anchored(&self) -> PyResult<&meta::Regex> {
+        if let Some(engine) = self.start_anchored.get() {
+            return Ok(engine);
+        }
+        let bytes_mode = matches!(self.inner, Inner::Bytes(_));
+        let text: &str = match &self.src {
+            Pattern::Text(s) => s,
+            Pattern::Bytes(b) => std::str::from_utf8(b).map_err(|_| {
+                PyRuntimeError::new_err("a bytes pattern the engine accepted is not UTF-8")
+            })?,
+        };
+        let cfg = &self.cfg;
+        let built = meta::Builder::new()
+            .configure(
+                meta::Config::new()
+                    .match_kind(MatchKind::LeftmostFirst)
+                    .utf8_empty(!bytes_mode),
+            )
+            .syntax(
+                syntax::Config::new()
+                    .case_insensitive(cfg.case_insensitive)
+                    .multi_line(cfg.multi_line)
+                    .dot_matches_new_line(cfg.dot_matches_new_line)
+                    .ignore_whitespace(cfg.ignore_whitespace)
+                    .unicode(cfg.unicode)
+                    .utf8(!bytes_mode),
+            )
+            .build(text)
+            .map_err(|e| {
+                PyRuntimeError::new_err(format!(
+                    "the pattern parsed by the engine does not build as a start-anchored engine under its own configuration: {e}"
+                ))
+            })?;
+        Ok(self.start_anchored.get_or_init(|| built))
+    }
+
     /// Shared `match`/`prefixmatch` implementation (kept out of
     /// `#[pymethods]` so it is not exposed as a Python method).
+    ///
+    /// Asks the start-anchored engine for the match at the window start
+    /// instead of searching: a pattern that fails there stops at once
+    /// rather than scanning on to the next match or the end of the text.
+    /// Leftmost-first preference means the anchored answer is the match
+    /// an unanchored search would report at that position.
     pub(crate) fn match_from<'py>(
         this: &Py<Regex>,
         py: Python<'py>,
@@ -941,28 +1070,54 @@ impl Regex {
         endpos: Option<usize>,
     ) -> PyResult<Option<Match>> {
         let slf = this.bind(py).get();
-        // Same scan as `search`, accepted only if the match starts
-        // exactly at the (length-clamped) window start; leftmost-first
-        // guarantees the match there is found first when it exists.
         let bytes_mode = matches!(slf.inner, Inner::Bytes(_));
+        let re = this.clone_ref(py);
         let mut keep = extract_hay(bytes_mode, string)?;
         let Some(hay) = keep.hay_with(slf.cold().as_ref(), slf.stand_in)? else {
             return Ok(None);
         };
-        let start = match hay {
-            // `pos == 0` skips the walk: counting every character of a
-            // large text is O(n) and 0 is the answer anyway.
+        let engine = slf.start_anchored()?;
+        match hay {
             Hay::Text(s, _mapped) => {
-                if pos == 0 {
-                    0
-                } else {
-                    pos.min(s.chars().count())
-                }
+                let ascii = crate::utf8::is_ascii_obj(string);
+                let Some((pb, eb, pc)) = text_window(s, ascii, pos, endpos) else {
+                    return Ok(None);
+                };
+                let ep = text_endpos(string, endpos)?;
+                let hay = &s[..eb];
+                let spans = per_step(|| anchored_spans(engine, slf.id, hay.as_bytes(), pb));
+                Ok(spans.map(|mut sp| {
+                    to_py_spans(s, ascii, (pb, pc), &mut sp);
+                    Match::new(
+                        re,
+                        string.clone().unbind(),
+                        pc,
+                        ep,
+                        sp,
+                        slf.names.clone(),
+                        false,
+                    )
+                }))
             }
-            Hay::Bytes(b) => pos.min(b.len()),
-        };
-        let m = Self::search_from(this, py, string, pos, endpos)?;
-        Ok(m.filter(|m| m.start0() == start as isize))
+            Hay::Bytes(b) => {
+                let Some((pb, eb)) = window(pos, endpos, b.len()) else {
+                    return Ok(None);
+                };
+                let hay = &b[..eb];
+                let spans = per_step(|| anchored_spans(engine, slf.id, hay, pb));
+                Ok(spans.map(|sp| {
+                    Match::new(
+                        re,
+                        string.clone().unbind(),
+                        pb,
+                        clamp_endpos(endpos, b.len()),
+                        sp,
+                        slf.names.clone(),
+                        true,
+                    )
+                }))
+            }
+        }
     }
 
     pub(crate) fn fullmatch_from<'py>(
@@ -981,9 +1136,11 @@ impl Regex {
         };
         match hay {
             Hay::Text(s, _mapped) => {
-                let Some((pb, eb)) = window_bytes(s, pos, endpos) else {
+                let ascii = crate::utf8::is_ascii_obj(string);
+                let Some((pb, eb, pc)) = text_window(s, ascii, pos, endpos) else {
                     return Ok(None);
                 };
+                let ep = text_endpos(string, endpos)?;
                 let hay = &s[pb..eb];
                 match slf.anchored() {
                     Some(Inner::Text(engine)) => {
@@ -994,12 +1151,12 @@ impl Regex {
                             for span in sp.iter_mut() {
                                 *span = span.map(|(a, b)| (a + pb, b + pb));
                             }
-                            to_py_spans(s, crate::utf8::is_ascii_obj(string), (0, 0), &mut sp);
+                            to_py_spans(s, ascii, (pb, pc), &mut sp);
                             Match::new(
                                 re,
                                 string.clone().unbind(),
-                                pos,
-                                Endpos::from_opt(endpos),
+                                pc,
+                                ep,
                                 sp,
                                 slf.names.clone(),
                                 false,
@@ -1017,12 +1174,12 @@ impl Regex {
                             captures_spans_text(engine, slf.id, whole, pb)
                         });
                         Ok(spans.filter(|sp| sp[0] == Some((pb, eb))).map(|mut sp| {
-                            to_py_spans(s, crate::utf8::is_ascii_obj(string), (0, 0), &mut sp);
+                            to_py_spans(s, ascii, (pb, pc), &mut sp);
                             Match::new(
                                 re,
                                 string.clone().unbind(),
-                                pos,
-                                Endpos::from_opt(endpos),
+                                pc,
+                                ep,
                                 sp,
                                 slf.names.clone(),
                                 false,
@@ -1046,8 +1203,8 @@ impl Regex {
                             Match::new(
                                 re,
                                 string.clone().unbind(),
-                                pos,
-                                Endpos::from_opt(endpos),
+                                pb,
+                                clamp_endpos(endpos, b.len()),
                                 sp,
                                 slf.names.clone(),
                                 true,
@@ -1067,8 +1224,8 @@ impl Regex {
                             Match::new(
                                 re,
                                 string.clone().unbind(),
-                                pos,
-                                Endpos::from_opt(endpos),
+                                pb,
+                                clamp_endpos(endpos, b.len()),
                                 sp,
                                 slf.names.clone(),
                                 true,
@@ -1103,29 +1260,40 @@ impl Regex {
         };
         // `None` from the prefilter means no match can exist, which is
         // the same state as an invalid window: an exhausted iterator.
-        let window_ok = match keep.hay_with(slf.cold().as_ref(), slf.stand_in)? {
-            Some(Hay::Text(s, _)) => window_bytes(s, pos, endpos),
-            Some(Hay::Bytes(b)) => window(pos, endpos, b.len()),
-            None => None,
-        };
+        let (window_ok, effective_endpos) =
+            match keep.hay_with(slf.cold().as_ref(), slf.stand_in)? {
+                Some(Hay::Text(s, _)) => (
+                    text_window(s, crate::utf8::is_ascii_obj(string), pos, endpos),
+                    text_endpos(string, endpos)?,
+                ),
+                Some(Hay::Bytes(b)) => (
+                    window(pos, endpos, b.len()).map(|(pb, eb)| (pb, eb, 0)),
+                    clamp_endpos(endpos, b.len()),
+                ),
+                // No match can exist, so no `Match` reads this value.
+                None => (None, 0),
+            };
         let names = slf.names.clone();
         // An invalid window (endpos < pos after clamping) yields an
-        // exhausted iterator immediately.
-        let (scan, end_b, done) = match window_ok {
-            Some((pb, eb)) => (pb, eb, false),
-            None => (1, 0, true),
+        // exhausted iterator immediately. Offset conversion counts from
+        // the window start, so `bytes_seen`/`chars_seen` begin there.
+        let (scan, end_b, chars_seen, done) = match window_ok {
+            Some((pb, eb, pc)) => (pb, eb, pc, false),
+            None => (1, 0, 0, true),
         };
+        // `Match.pos` is the clamped window start in Python units.
+        let match_pos = if bytes_mode { scan } else { chars_seen };
         Ok(FindIter {
             re: this.clone_ref(py),
             string: string.clone().unbind(),
             snapshot,
-            pos,
-            endpos: Endpos::from_opt(endpos),
+            pos: match_pos,
+            endpos: effective_endpos,
             scan,
             pending: None,
             end_b,
-            chars_seen: 0,
-            bytes_seen: 0,
+            chars_seen,
+            bytes_seen: scan,
             utf8: None,
             mapped: false,
             names,
@@ -1144,7 +1312,12 @@ impl Regex {
         let bytes_mode = matches!(slf.inner, Inner::Bytes(_));
         let mut items: Vec<Bound<'_, PyAny>> = Vec::new();
         let mut keep = extract_hay(bytes_mode, string)?;
-        let hay = keep.hay(slf.stand_in)?;
+        let Some(hay) = keep.hay_with(slf.cold().as_ref(), slf.stand_in)? else {
+            // Nothing matched: `re` returns the haystack itself. Only an
+            // exact, compact `str` gets here (a subclass is not compact,
+            // so the prefilter never sees it).
+            return PyList::new(py, [string.clone()]);
+        };
         match (hay, &slf.inner) {
             (Hay::Text(s, mapped), Inner::Text(engine)) => {
                 let retry = slf.retry_engine().map(Arc::as_ref);
@@ -1241,9 +1414,11 @@ impl Regex {
         };
         match hay {
             Hay::Text(s, _mapped) => {
-                let Some((pb, eb)) = window_bytes(s, pos, endpos) else {
+                let ascii = crate::utf8::is_ascii_obj(string);
+                let Some((pb, eb, pc)) = text_window(s, ascii, pos, endpos) else {
                     return Ok(None);
                 };
+                let ep = text_endpos(string, endpos)?;
                 let engine = match &slf.inner {
                     Inner::Text(re) => re,
                     Inner::Bytes(_) => unreachable!(),
@@ -1253,12 +1428,12 @@ impl Regex {
                     captures_spans_text(engine, slf.id, hay, pb)
                 });
                 Ok(spans.map(|mut sp| {
-                    to_py_spans(s, crate::utf8::is_ascii_obj(string), (0, 0), &mut sp);
+                    to_py_spans(s, ascii, (pb, pc), &mut sp);
                     Match::new(
                         re,
                         string.clone().unbind(),
-                        pos,
-                        Endpos::from_opt(endpos),
+                        pc,
+                        ep,
                         sp,
                         slf.names.clone(),
                         false,
@@ -1281,8 +1456,8 @@ impl Regex {
                     Match::new(
                         re,
                         string.clone().unbind(),
-                        pos,
-                        Endpos::from_opt(endpos),
+                        pb,
+                        clamp_endpos(endpos, b.len()),
                         sp,
                         slf.names.clone(),
                         true,
@@ -1309,7 +1484,8 @@ impl Regex {
         };
         match hay {
             Hay::Text(s, _mapped) => {
-                let Some((pb, eb)) = window_bytes(s, pos, endpos) else {
+                let ascii = crate::utf8::is_ascii_obj(string);
+                let Some((pb, eb, _)) = text_window(s, ascii, pos, endpos) else {
                     return Ok(0);
                 };
                 let engine = match &slf.inner {
@@ -1354,7 +1530,8 @@ impl Regex {
         };
         match (hay, &slf.inner) {
             (Hay::Text(s, mapped), Inner::Text(engine)) => {
-                let Some((pb, eb)) = window_bytes(s, pos, endpos) else {
+                let ascii = crate::utf8::is_ascii_obj(string);
+                let Some((pb, eb, _)) = text_window(s, ascii, pos, endpos) else {
                     return Ok(PyList::empty(py));
                 };
                 let retry = slf.retry_engine().map(Arc::as_ref);
@@ -1474,11 +1651,11 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: usize,
-        endpos: Option<usize>,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<Option<Match>> {
         let this = py_handle(&slf, py);
-        Self::search_from(&this, py, string, pos, endpos)
+        Self::search_from(&this, py, string, window_start(pos), window_end(endpos))
     }
 
     /// Match anchored at the start of the `[pos, endpos)` window.
@@ -1489,11 +1666,11 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: usize,
-        endpos: Option<usize>,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<Option<Match>> {
         let this = py_handle(&slf, py);
-        Self::match_from(&this, py, string, pos, endpos)
+        Self::match_from(&this, py, string, window_start(pos), window_end(endpos))
     }
 
     /// The historic name for `prefixmatch`, soft deprecated in
@@ -1503,11 +1680,11 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: usize,
-        endpos: Option<usize>,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<Option<Match>> {
         let this = py_handle(&slf, py);
-        Self::match_from(&this, py, string, pos, endpos)
+        Self::match_from(&this, py, string, window_start(pos), window_end(endpos))
     }
 
     /// A scanner for successive `match`/`search` calls over one text,
@@ -1517,13 +1694,13 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: usize,
-        endpos: Option<usize>,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<SreScanner> {
         // Same window computation as finditer; the scanner owns its
         // advancing cursor from there.
         let this = py_handle(&slf, py);
-        let it = Self::finditer_from(&this, py, string, pos, endpos)?;
+        let it = Self::finditer_from(&this, py, string, window_start(pos), window_end(endpos))?;
         Ok(SreScanner {
             re: it.re,
             string: it.string,
@@ -1550,11 +1727,11 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: usize,
-        endpos: Option<usize>,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<Option<Match>> {
         let this = py_handle(&slf, py);
-        Self::fullmatch_from(&this, py, string, pos, endpos)
+        Self::fullmatch_from(&this, py, string, window_start(pos), window_end(endpos))
     }
 
     /// A lazy iterator of matches over the `[pos, endpos)` window.
@@ -1563,11 +1740,11 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: usize,
-        endpos: Option<usize>,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<FindIter> {
         let this = py_handle(&slf, py);
-        Self::finditer_from(&this, py, string, pos, endpos)
+        Self::finditer_from(&this, py, string, window_start(pos), window_end(endpos))
     }
 
     /// All matches as values: whole-match strings without groups, the
@@ -1584,11 +1761,11 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: usize,
-        endpos: Option<usize>,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<Bound<'py, PyList>> {
         let this = py_handle(&slf, py);
-        Self::findall_from(&this, py, string, pos, endpos)
+        Self::findall_from(&this, py, string, window_start(pos), window_end(endpos))
     }
 
     /// Number of non-overlapping matches in the `[pos, endpos)` window.
@@ -1603,10 +1780,10 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: usize,
-        endpos: Option<usize>,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<usize> {
-        Self::count_from(&slf, py, string, pos, endpos)
+        Self::count_from(&slf, py, string, window_start(pos), window_end(endpos))
     }
 
     /// Split `text` on matches, including capture groups in the result
@@ -1843,6 +2020,10 @@ thread_local! {
         RefCell::new(Cache::new());
     static BYTES_CACHE: RefCell<Cache<regex::bytes::Regex, regex::bytes::CaptureLocations>> =
         RefCell::new(Cache::new());
+    /// The start-anchored engines (text and bytes alike: the engine
+    /// takes bytes either way), keyed by the pattern id.
+    static ANCHORED_CACHE: RefCell<Cache<meta::Regex, Captures>> =
+        RefCell::new(Cache::new());
 }
 
 /// Run `f` with this thread's clone of the text engine `re` and its
@@ -1905,6 +2086,27 @@ fn find_at_bounded_bytes<'h>(
         return None;
     }
     re.find_at(hay, at)
+}
+
+/// Group spans of the match of `re` that starts exactly at byte offset
+/// `at` of `hay`, or `None` when the pattern does not match there. A
+/// miss costs what the pattern needs to fail at `at`, not the length of
+/// the haystack. `at` must not exceed `hay.len()`.
+fn anchored_spans(re: &meta::Regex, id: u64, hay: &[u8], at: usize) -> Option<Spans> {
+    ANCHORED_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let (engine, caps) = cache.get(id, || (re.clone(), re.create_captures()));
+        let input = Input::new(hay).span(at..hay.len()).anchored(Anchored::Yes);
+        engine.search_captures(&input, caps);
+        if !caps.is_match() {
+            return None;
+        }
+        let mut spans = Spans::with_capacity(caps.group_len());
+        for i in 0..caps.group_len() {
+            spans.push(caps.get_group(i).map(|m| (m.start, m.end)));
+        }
+        Some(spans)
+    })
 }
 
 /// Group spans of the leftmost-first match at or after `start`, copied
@@ -2292,7 +2494,10 @@ pub(crate) fn substitute(
 
     let mut keep = extract_hay(bytes_mode, string)?;
     let ascii = crate::utf8::is_ascii_obj(string);
-    let hay = keep.hay(reg.stand_in)?;
+    let Some(hay) = keep.hay_with(reg.cold().as_ref(), reg.stand_in)? else {
+        // Nothing matched: the haystack itself, as in `split_from`.
+        return Ok((string.clone().unbind(), 0));
+    };
     // Every match becomes the same text, and no match is empty, so the
     // matches are just the engine's non-overlapping spans: no captures,
     // no zero-width retry.
@@ -2322,6 +2527,7 @@ pub(crate) fn substitute(
             }
             let names = reg.names.clone();
             let retry = reg.retry_engine().map(Arc::as_ref);
+            let endpos = text_endpos(string, None)?;
             let mut out: Vec<u8> = Vec::new();
             let mut prev = 0usize;
             let mut chars_prev = 0usize;
@@ -2357,7 +2563,7 @@ pub(crate) fn substitute(
                             this.clone_ref(py),
                             string.clone().unbind(),
                             0,
-                            Endpos::Eof(OnceLock::new()),
+                            endpos,
                             py_spans,
                             names.clone(),
                             false,
@@ -2400,6 +2606,7 @@ pub(crate) fn substitute(
             }
             let names = reg.names.clone();
             let retry = reg.retry_engine().map(Arc::as_ref);
+            let endpos = b.len();
             let mut out = Vec::new();
             let mut prev = 0usize;
             let mut scan = 0usize;
@@ -2432,7 +2639,7 @@ pub(crate) fn substitute(
                             this.clone_ref(py),
                             string.clone().unbind(),
                             0,
-                            Endpos::Eof(OnceLock::new()),
+                            endpos,
                             spans.clone(),
                             names.clone(),
                             true,
@@ -2543,7 +2750,7 @@ pub struct FindIter {
     /// stays the original object for `Match.string` parity.
     snapshot: Option<Py<PyBytes>>,
     pos: usize,
-    endpos: Endpos,
+    endpos: usize,
     /// Byte scan position.
     scan: usize,
     /// Must-advance retry position (CPython >=3.7 zero-width rule;
@@ -2647,7 +2854,7 @@ impl FindIter {
                     self.re.clone_ref(py),
                     self.string.clone_ref(py),
                     self.pos,
-                    self.endpos.replicate(),
+                    self.endpos,
                     spans,
                     self.names.clone(),
                     false,
@@ -2691,7 +2898,7 @@ impl FindIter {
                     self.re.clone_ref(py),
                     self.string.clone_ref(py),
                     self.pos,
-                    self.endpos.replicate(),
+                    self.endpos,
                     spans.clone(),
                     self.names.clone(),
                     true,
@@ -2708,15 +2915,14 @@ impl FindIter {
 /// Successive `match`/`search` over one text, like `re.Pattern`'s
 /// `scanner` (`_sre.SRE_Scanner`). Owns its scan state (same shape as
 /// `FindIter`); `match` accepts only a match starting exactly at the
-/// cursor, and — matching CPython — a failed `match` still consumes
-/// the rejected match.
+/// cursor, and — matching CPython — a failed `match` ends the scanner.
 #[pyclass(name = "SRE_Scanner", module = "rurex")]
 pub struct SreScanner {
     re: Py<Regex>,
     string: Py<PyAny>,
     snapshot: Option<Py<PyBytes>>,
     pos: usize,
-    endpos: Endpos,
+    endpos: usize,
     scan: usize,
     /// Must-advance retry position (CPython >=3.7 zero-width rule).
     pending: Option<usize>,
@@ -2737,8 +2943,8 @@ pub struct SreScanner {
 
 impl SreScanner {
     /// Produce the next match; `anchored` requires it to start exactly
-    /// at the cursor (byte offset `self.scan`), and a failed anchored
-    /// call advances nothing.
+    /// at the cursor (byte offset `self.scan`). A failed call of either
+    /// kind ends the scanner, as in `SRE_Scanner`.
     fn next(&mut self, py: Python<'_>, anchored: bool) -> PyResult<Option<Match>> {
         if self.done || self.scan > self.end_b {
             self.done = true;
@@ -2775,15 +2981,26 @@ impl SreScanner {
                 let retry = re_ref.retry_engine().map(Arc::as_ref);
                 let mut pending = self.pending;
                 let ctx_id = self.id;
+                let start_engine = if anchored {
+                    Some(re_ref.start_anchored()?)
+                } else {
+                    None
+                };
                 let spans = per_step(|| {
-                    cpython_step(
-                        hay.as_bytes(),
-                        scan,
-                        &mut pending,
-                        |at| captures_spans_text(engine, ctx_id, hay, at),
-                        retry,
-                        |p| next_boundary(s, p),
-                    )
+                    if let Some(start_engine) = start_engine {
+                        anchored_step(hay.as_bytes(), scan, &mut pending, retry, |at| {
+                            anchored_spans(start_engine, ctx_id, hay.as_bytes(), at)
+                        })
+                    } else {
+                        cpython_step(
+                            hay.as_bytes(),
+                            scan,
+                            &mut pending,
+                            |at| captures_spans_text(engine, ctx_id, hay, at),
+                            retry,
+                            |p| next_boundary(s, p),
+                        )
+                    }
                 });
                 let Some(spans) = spans else {
                     self.pending = pending;
@@ -2792,34 +3009,21 @@ impl SreScanner {
                 };
                 let (_sb, se) = spans[0].expect("group 0 always matches");
                 let ascii = crate::utf8::is_ascii_obj(self.string.bind(py));
-                // Character offset of the cursor before this step (for
-                // the anchored filter). Like CPython's SRE_Scanner, a
-                // failed anchored call still consumes the match it
-                // rejected — the state always advances.
-                let cursor = if anchored {
-                    Some(self.chars_seen + s[self.bytes_seen..scan].chars().count())
-                } else {
-                    None
-                };
                 let advance = advance_after(&spans, &mut self.scan);
                 let mut spans = spans;
                 to_py_spans(hay, ascii, (self.bytes_seen, self.chars_seen), &mut spans);
                 self.chars_seen += s[self.bytes_seen..se].chars().count();
                 self.bytes_seen = se;
                 self.pending = advance.or(pending);
-                let m = Match::new(
+                Ok(Some(Match::new(
                     self.re.clone_ref(py),
                     self.string.clone_ref(py),
                     self.pos,
-                    self.endpos.replicate(),
+                    self.endpos,
                     spans,
                     self.names.clone(),
                     false,
-                );
-                Ok(match cursor {
-                    Some(c) if m.start0() != c as isize => None,
-                    _ => Some(m),
-                })
+                )))
             }
             (Inner::Bytes(engine), true) => {
                 let snapshot_bound;
@@ -2839,33 +3043,38 @@ impl SreScanner {
                 let retry = re_ref.retry_engine().map(Arc::as_ref);
                 let mut pending = self.pending;
                 let ctx_id = self.id;
+                let start_engine = if anchored {
+                    Some(re_ref.start_anchored()?)
+                } else {
+                    None
+                };
                 let spans = per_step(|| {
-                    cpython_step(
-                        hay,
-                        scan,
-                        &mut pending,
-                        |at| captures_spans_bytes(engine, ctx_id, hay, at),
-                        retry,
-                        |p| p + 1,
-                    )
+                    if let Some(start_engine) = start_engine {
+                        anchored_step(hay, scan, &mut pending, retry, |at| {
+                            anchored_spans(start_engine, ctx_id, hay, at)
+                        })
+                    } else {
+                        cpython_step(
+                            hay,
+                            scan,
+                            &mut pending,
+                            |at| captures_spans_bytes(engine, ctx_id, hay, at),
+                            retry,
+                            |p| p + 1,
+                        )
+                    }
                 });
                 let Some(spans) = spans else {
                     self.pending = pending;
                     self.done = true;
                     return Ok(None);
                 };
-                let (sb, _se) = spans[0].expect("group 0 always matches");
-                // SRE_Scanner parity: an anchored miss still consumes.
-                let reject = anchored && sb != scan;
                 self.pending = advance_after(&spans, &mut self.scan).or(pending);
-                if reject {
-                    return Ok(None);
-                }
                 Ok(Some(Match::new(
                     self.re.clone_ref(py),
                     self.string.clone_ref(py),
                     self.pos,
-                    self.endpos.replicate(),
+                    self.endpos,
                     spans,
                     self.names.clone(),
                     true,
@@ -2893,8 +3102,7 @@ impl SreScanner {
     }
 
     /// Next match anchored at the cursor. Like `SRE_Scanner.match`,
-    /// a miss consumes the match it rejected — the cursor always
-    /// advances by one call.
+    /// a miss ends the scanner: every later call returns `None`.
     #[pyo3(name = "match")]
     fn match_(&mut self, py: Python<'_>) -> PyResult<Option<Match>> {
         self.next(py, true)
@@ -2995,7 +3203,7 @@ impl Scanner {
             snapshot: None,
             string: string.clone().unbind(),
             pos: 0,
-            endpos: Endpos::Eof(OnceLock::new()),
+            endpos: text_endpos(string, None)?,
             scan: 0,
             pending: None,
             end_b: s.len(),
@@ -3010,9 +3218,8 @@ impl Scanner {
         };
         let mut result: Vec<Bound<'py, PyAny>> = Vec::new();
         let mut i_char = 0usize;
-        // Byte end of the last accepted match — the rest is computed
-        // from here (CPython's `i`), not from the scanner cursor,
-        // which a rejected `match()` may have advanced past.
+        // Byte end of the last accepted match (CPython's `i`); the
+        // unmatched rest starts here.
         let mut i_byte = 0usize;
         loop {
             let byte_start = state.bytes_seen;
@@ -3046,5 +3253,40 @@ impl Scanner {
         }
         let rest = text_result(py, &s[i_byte..], state.mapped)?;
         Ok((PyList::new(py, result)?, rest.into_any()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascii_window_is_the_clamped_indices_without_a_walk() {
+        assert_eq!(text_window("abcdef", true, 2, Some(4)), Some((2, 4, 2)));
+        assert_eq!(text_window("abcdef", true, 9, None), Some((6, 6, 6)));
+        assert_eq!(text_window("abcdef", true, 0, Some(0)), Some((0, 0, 0)));
+        assert_eq!(text_window("abcdef", true, 3, Some(2)), None);
+    }
+
+    #[test]
+    fn non_ascii_window_reports_the_character_index_of_its_start() {
+        // "é" is 2 bytes, "\u{1f600}" is 4.
+        let s = "é\u{1f600}aé";
+        assert_eq!(text_window(s, false, 0, None), Some((0, 9, 0)));
+        assert_eq!(text_window(s, false, 1, None), Some((2, 9, 1)));
+        assert_eq!(text_window(s, false, 2, Some(3)), Some((6, 7, 2)));
+        assert_eq!(text_window(s, false, 3, Some(0)), None);
+        assert_eq!(text_window(s, false, 0, Some(0)), Some((0, 0, 0)));
+    }
+
+    #[test]
+    fn non_ascii_window_past_the_end_starts_at_the_whole_text() {
+        let s = "é\u{1f600}a";
+        // A `pos` at or past the end clamps to the text end, whose
+        // character index is the character count, not `pos`.
+        assert_eq!(text_window(s, false, 3, None), Some((7, 7, 3)));
+        assert_eq!(text_window(s, false, 50, None), Some((7, 7, 3)));
+        assert_eq!(text_window(s, false, 50, Some(60)), Some((7, 7, 3)));
+        assert_eq!(text_window(s, false, 1, Some(50)), Some((2, 7, 1)));
     }
 }

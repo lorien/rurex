@@ -17,6 +17,12 @@ outside the window, identically for both engines.
     python benchmarks/telegram.py                  # 32 cold runs, writes telegram_results.json
     python benchmarks/telegram.py --quick          # first 100k posts per run
     python benchmarks/telegram.py --point RE NTHREADS OUT.json   # internal child
+
+A/B measurement of other operations (used through `ab.py --op ... --pattern
+...`, never through a full run): `RUREX_TG_OP` selects findall (default),
+split, sub or subn, and `RUREX_TG_PATTERN` replaces the pattern. A full run
+refuses to start with either set, so `telegram_results.json` only ever holds
+the published findall measurement.
 """
 
 import gzip
@@ -53,6 +59,10 @@ DATA_CACHE = HERE.parent / "var" / "bench-data" / "tg-1m.json.gz"
 # Telegram username rules: 5-32 chars, [a-zA-Z0-9_], starts with a
 # letter.
 PATTERN = r"@[a-zA-Z][a-zA-Z0-9_]{4,31}"
+OP_ENV = "RUREX_TG_OP"
+PATTERN_ENV = "RUREX_TG_PATTERN"
+OPS = ("findall", "split", "sub", "subn")
+REPL = "<user>"  # literal template for sub/subn
 THREADS = [1, 2, 3, 4]
 ENGINES = ("re", "rurex")
 INPUTS = ("str", "bytes")
@@ -106,8 +116,43 @@ def load_texts(path, limit=None):
     return texts
 
 
+def active_op():
+    op = os.environ.get(OP_ENV) or "findall"
+    if op not in OPS:
+        raise SystemExit(f"{OP_ENV}={op!r}: expected one of {OPS}")
+    return op
+
+
+def active_pattern():
+    return os.environ.get(PATTERN_ENV) or PATTERN
+
+
+def scan(rx, part, op, form):
+    """One call per post, exactly once; returns a unit count that is
+    comparable between engines (matches for findall, pieces for split,
+    replaced length for sub, substitutions for subn). The loop is
+    specialised per op so the default findall loop stays as it was."""
+    c = 0
+    if op == "findall":
+        for t in part:
+            c += len(rx.findall(t))
+    elif op == "split":
+        for t in part:
+            c += len(rx.split(t))
+    elif op == "sub":
+        repl = REPL if form == "str" else REPL.encode()
+        for t in part:
+            c += len(rx.sub(repl, t))
+    else:
+        repl = REPL if form == "str" else REPL.encode()
+        for t in part:
+            c += rx.subn(repl, t)[1]
+    return c
+
+
 def make_rx(engine, form):
-    pat = PATTERN if form == "str" else PATTERN.encode()
+    pattern = active_pattern()
+    pat = pattern if form == "str" else pattern.encode()
     if engine == "re":
         import re as stdre
 
@@ -137,6 +182,7 @@ def single_point(nthreads, engine, form):
     if form == "bytes":
         texts = [t.encode("utf-8") for t in texts]
     rx = make_rx(engine, form)
+    op = active_op()
     iters = (len(texts) + nthreads - 1) // nthreads
     cpus, distinct = measurement.pick_physical_cpus(nthreads)
     pinned = measurement.pin_process(cpus)
@@ -164,10 +210,8 @@ def single_point(nthreads, engine, form):
         run.wait()                                # all workers released
         cpu0 = time.thread_time()
         t0 = time.perf_counter()                  # === START ===
-        c = 0
-        for t in part:                            # one pass, each post
-            c += len(rx.findall(t))               # exactly once
-        counts[i] = c
+        counts[i] = scan(rx, part, op, form)      # one pass, each post
+                                                  # exactly once
         walls[i] = time.perf_counter() - t0       # === STOP ===
         thread_cpu[i] = time.thread_time() - cpu0
 
@@ -204,7 +248,7 @@ def corpus_stats():
     texts = load_texts(resolve_data(), limit)
     import re as stdre
 
-    rx = stdre.compile(PATTERN)
+    rx = stdre.compile(active_pattern())
     posts_with = 0
     total = 0
     bytes_ = 0
@@ -246,6 +290,7 @@ def _child_main():
                 f"attempts: {rejected[-1]['reason']}"
             )
         result = {"engine": engine, "threads": nthreads, "input": form,
+                  "op": active_op(), "pattern": active_pattern(),
                   "wall_s": wall, "mentions": mentions, "measurement": info,
                   "attempts": attempt + 1, "rejected": rejected,
                   "min_efficiency": min_eff}
@@ -310,6 +355,12 @@ def free_python():
 
 
 def main():
+    for name in (OP_ENV, PATTERN_ENV):
+        if os.environ.get(name):
+            raise SystemExit(
+                f"{name} is set: a full run would overwrite {RESULTS.name} "
+                f"with a non-published measurement; use benchmarks/ab.py"
+            )
     quick = "--quick" in sys.argv
     env = dict(os.environ)
     if quick:

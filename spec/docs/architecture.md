@@ -74,12 +74,30 @@ stored program.
   release and no Python objects are touched inside the closure. Short
   scans stay GIL-held, matching `re`'s own behavior and avoiding a
   lock convoy across threads. This gates single-window scans
-  (`search`, `match`, `fullmatch`, `findall`, `is_match`); the
-  per-match loops (`finditer`, the scanners, `split`, the general path
-  of `sub`) hold the GIL per step, because a step normally ends a few
-  bytes past the previous match and a handoff cannot be paid back (see
-  `per_step`). The literal `sub` path below is a whole-scan loop and
-  does gate.
+  (`search`, `fullmatch`, `findall`, `is_match`); the per-match loops
+  (`finditer`, the scanners, `split`, the general path of `sub`) and
+  the anchored `match` hold the GIL per step, because a step normally
+  ends a few bytes past the previous match (or, for `match`, where the
+  pattern stops matching at the start position) and a handoff cannot be
+  paid back (see `per_step`). The literal `sub` path below is a
+  whole-scan loop and does gate.
+- `match`/`prefixmatch` and the scanner's `match` ask a lazily built
+  start-anchored engine (the `regex-automata` meta engine under the
+  `regex` crate, same source and flags) for the match starting exactly
+  at the window start, with the text before `pos` still visible to
+  `^`/`\b`, so a miss costs what the pattern needs to fail there rather
+  than a scan to the next match
+  ([adr/0026-start-anchored-match.md](adr/0026-start-anchored-match.md)).
+- `pos`/`endpos` become byte bounds in one place (`text_window`) for
+  `search`, `match`, `fullmatch`, `findall`, `finditer`, `count` and the
+  scanners. ASCII `str` and `bytes` take the clamped indices as byte
+  offsets directly, so a call costs the same at any `pos`. A non-ASCII
+  `str` walks characters to the farther of the two bounds and reports the
+  character index of the window start; span conversion counts from
+  there, never from the text start. That walk is still O(max(`pos`,
+  `endpos`)) per call, and a cold string also pays the whole-text
+  transcode; the scanner and `finditer` convert incrementally
+  ([adr/0027-window-conversion.md](adr/0027-window-conversion.md)).
 - `sub`/`subn` take a whole-scan literal path when the parsed template
   has no group reference and the pattern cannot match empty text: one
   `find_iter` scan (spans only, no captures) appends each gap and the
@@ -142,10 +160,13 @@ stored program.
   match, so a pattern that cannot match empty never produces one and
   never pays for it.
 - Work proportional to the whole haystack must not run per call or
-  per match: `Match.endpos` for `endpos=None` resolves lazily on
-  first read (counting characters is O(n) in the text), capture
+  per match: `Match.endpos` is fixed at construction to the clamped
+  `endpos` or the haystack length, read off the object (O(1); no UTF-8
+  view, so no cache fill, and a lone surrogate counts as one
+  character), capture
   names are shared `Arc` data, and `pos`/`endpos` window conversion
-  walks the text at most once, only as far as the indices given.
+  walks nothing for ASCII `str` or `bytes`, and at most once, only as
+  far as the indices given, for other `str`.
 - Byte-to-character span conversion runs per returned `Match`, so it
   is in place: the group spans the engine filled are rewritten with a
   single sorted-offset walk into a stack buffer (heap only above 16
@@ -224,8 +245,10 @@ warm-cache strings never pays for the parse it would need (ADR-0015).
 When every possible match starts with one of at most three distinct
 ASCII bytes, that byte is searched in the raw UCS storage (with
 unit-alignment checks for UCS-2/UCS-4). Its absence means no match can
-exist, so the query returns its no-match answer without transcoding.
-The prefilter is only consulted on the cold path; see
+exist, so the query returns its no-match answer without transcoding;
+for `split`, `sub` and `subn` that answer is `re`'s own: the haystack
+itself as the lone `split` element or the `sub` result, with a count of
+0. The prefilter is only consulted on the cold path; see
 [adr/0013-cold-str-required-prefix-prefilter.md](adr/0013-cold-str-required-prefix-prefilter.md).
 
 The detach is safe because `utf8_of_filtered` holds the

@@ -144,6 +144,13 @@ floor. The runner alternates order, reports the median paired ratio and
 a bootstrap confidence interval, and uses the same affinity/warm-up
 protocol as the benchmark.
 
+`--bench telegram` also takes `--op findall|split|sub|subn` and
+`--pattern REGEX` (default: findall with the published `@username`
+pattern) to A/B other operations on the same corpus. They are passed to
+`telegram.py` as `RUREX_TG_OP`/`RUREX_TG_PATTERN`, and a full
+`telegram.py` run refuses to start with either set, so the published
+`telegram_results.json` cannot be overwritten by A/B work.
+
 The real-world pages (`telegram-benchmark.md`,
 `homepage-benchmark.md`) publish the median of three complete runs. Run
 the benchmark three times, copy each result file, then merge them:

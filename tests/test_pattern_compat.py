@@ -100,15 +100,15 @@ def test_scanner_match_sequence():
     _scanner_calls(rx, "ab cd", ["match", "match", "match"])
 
 
-def test_scanner_failed_match_consumes():
-    # SRE_Scanner parity: a failed match() consumes the match it
-    # rejected — after the miss at the gap, search() finds nothing.
-    # (Verified against stdlib; surprising but deliberate.)
+def test_scanner_failed_match_ends_the_scanner():
+    # SRE_Scanner parity: a failed match() ends the scanner — after the
+    # miss at the gap, search() finds nothing, though "cd" is still
+    # ahead. (Verified against stdlib; surprising but deliberate.)
     rx = rurex.compile(r"\w+")
     sc = rx.scanner("ab cd")
     assert sc.match().span() == (0, 2)
     assert sc.match() is None
-    assert sc.search() is None  # "cd" was consumed by the failed match
+    assert sc.search() is None  # the miss ended the scanner
     std = stdre.compile(r"\w+").scanner("ab cd")
     assert std.match().span() == (0, 2)
     assert std.match() is None

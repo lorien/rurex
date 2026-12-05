@@ -1,7 +1,7 @@
 # The compiled class is `Pattern`, not `Regex`
 
 Date: 2026-10-16
-Status: accepted
+Status: accepted (scanner semantics revised by ADR-0026)
 
 ## Context
 

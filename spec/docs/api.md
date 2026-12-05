@@ -94,8 +94,11 @@ Methods. The five text methods accept `pos`/`endpos` logical bounds.
 Exactly like `re`: `pos` only moves where the scan starts (`^`/`\A`
 still anchor at the real text start, so `search(r'^b', 'ab', 1)` finds
 nothing), and `endpos` behaves as if the text were truncated there.
-Both are clamped to the text length first; an `endpos` below the
-clamped `pos` yields no match (an empty iterator for `finditer`).
+Both are clamped to the text length first, a negative one reads as 0,
+and an int beyond `Py_ssize_t` raises `OverflowError`; an `endpos`
+below the clamped `pos` yields no match (an empty iterator for
+`finditer`). `Match.pos` and `Match.endpos` are the clamped values (the
+text length when no `endpos` was given), fixed when the match is built.
 They are code-point indices for `str` and byte indices for `bytes`,
 translated to engine byte offsets internally.
 
@@ -133,8 +136,9 @@ translated to engine byte offsets internally.
   (CPython's `_sre.SRE_Scanner`). The scanner exposes `.pattern`,
   `.search()` (next unanchored match) and `.match()` (next match
   anchored at the cursor).
-  `SRE_Scanner` parity quirk preserved: a `match()` miss consumes
-  the match it rejected — the cursor advances on every call.
+  `SRE_Scanner` parity quirk preserved: a `match()` miss ends the
+  scanner — every later `match()` and `search()` returns `None`
+  (ADR-0026).
 
 `Pattern` supports `copy`/`deepcopy` and pickling via `__reduce__`
 (recompiles from `pattern` + `flags`; a compiled program is not
@@ -292,6 +296,10 @@ the Rust extension and never leaks (the rure-python lesson).
   to a group number above the pattern's count is `unknown group name` /
   `invalid group reference N`, and a third branch is `conditional
   backref with more than two branches` — exactly as `re` reports them.
+- When `endpos < pos` no match is found, for every method. CPython's
+  `match`/`prefixmatch` and scanner `match()` still match for some
+  patterns on that empty window (`compile("").match("abcd", 1, 0)`, `\b`),
+  contrary to its own docs; rurex does not reproduce that quirk.
 - `prefixmatch` is the preferred name for `re.match`, which also
   ships as `match` (soft deprecated, like Python 3.15; ADR-0007).
 - `Pattern.count(text, pos=0, endpos=None)` is an addition, not a

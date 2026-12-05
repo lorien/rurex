@@ -115,8 +115,10 @@ a noisy run; the extraction improvement is recorded here.
 
 ### Future-task notes
 
-- [open] Wire the prefilter into `split`/`sub`/`subn`; their no-match
+- [acted] Wire the prefilter into `split`/`sub`/`subn`; their no-match
   answers need a plain `str`/`bytes` copy without forcing a transcode.
+  [acted: `split`/`sub`/`subn` now gate the transcode on the prefilter and
+  return `re`'s own no-match result, see report-1795715512-split-sub-prefilter.]
 - [acted] Reuse `CaptureLocations` for `findall` patterns with capture
   groups; the flat buffer removed the per-match `Vec`, but
   `captures_at` still allocates a `Captures` per matching call.

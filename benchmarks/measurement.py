@@ -172,6 +172,10 @@ def loadavg():
         text = pathlib.Path("/proc/loadavg").read_text().split()
         return [float(x) for x in text[:3]]
     except (OSError, ValueError):
+        pass
+    try:
+        return list(os.getloadavg())  # no /proc (macOS)
+    except (AttributeError, OSError):
         return None
 
 
@@ -222,7 +226,9 @@ def warmup_summary(seconds, distinct, cpus, pinned):
     return {
         "warmup_s": seconds,
         "distinct_physical_cores": distinct,
-        "affinity_cpus": list(cpus),
+        # Where pinning is unavailable (macOS) the CPU choice is not a
+        # fact about the run; record None rather than an invented list.
+        "affinity_cpus": list(cpus) if pinned else None,
         "affinity_pinned": pinned,
     }
 

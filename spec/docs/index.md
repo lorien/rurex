@@ -41,7 +41,9 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
 - [adr/0008-pattern-class-name.md](adr/0008-pattern-class-name.md) —
   the compiled class is `Pattern` (no `Regex` in the public surface),
   with `re.Pattern` value semantics: equality/hash, weakref, typing
-  subscription, read-only `groupindex`, `scanner`.
+  subscription, read-only `groupindex`, `scanner`. Its scanner
+  semantics (a `match()` miss consumes the rejected match) were revised
+  by ADR-0026: a miss ends the scanner.
 - [adr/0009-scanner-and-conformance-suite.md](adr/0009-scanner-and-conformance-suite.md) —
   `rurex.Scanner` mirrors `re.Scanner`; CPython's `test_re.py`
   vendored (pinned v3.13.5) as a conformance harness with an
@@ -110,6 +112,14 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   Tests 10-19 sweep the haystack's storage kind and UTF-8 cache state
   (ASCII, UCS-1/2/4 cold and warm, `bytes`) at a fixed document, because
   the nine older tests only ever measure the zero-copy ASCII path.
+- [adr/0026-start-anchored-match.md](adr/0026-start-anchored-match.md) —
+  `match`/`prefixmatch` and the scanner's `match` ask a lazily built
+  start-anchored engine instead of searching and filtering, so a miss
+  stops at the start position; a scanner miss ends the scanner, as in
+  CPython.
+- [adr/0027-window-conversion.md](adr/0027-window-conversion.md) —
+  one `pos`/`endpos` window helper for every text method: O(1) on ASCII
+  `str`, and offset conversion counted from the window start.
 
 Workflow files (task/report/ADR lifecycle, session workflow) live in
 `spec/skills/`.

@@ -110,13 +110,12 @@ def test_match_pos_endpos_attributes():
 
 
 def test_endpos_default_counts_characters():
-    # endpos=None reports the character length (not bytes), resolved
-    # lazily on first read.
+    # endpos=None reports the character length (not bytes).
     text = "héllo wörld 造字"
     m = rurex.compile(r"wö").search(text)
     assert m.endpos == len(text)
     assert m.span() == (6, 8)
-    # The value is cached per match and stable across reads.
+    # The value is stable across reads.
     assert m.endpos == len(text)
 
 

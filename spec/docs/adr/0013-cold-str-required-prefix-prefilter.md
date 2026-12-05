@@ -2,7 +2,8 @@
 
 Date: 2026-10-18
 Status: accepted (prefilter derivation timing revised by ADR-0015:
-computed on the first cold transcode, not at compile time)
+computed on the first cold transcode, not at compile time; extended to
+`split`/`sub`/`subn` after the original change)
 
 ## Context
 
@@ -43,7 +44,8 @@ conservative: a false "impossible" answer would silently drop matches.
    layout, and bytes-mode haystacks never consult it. If the required
    byte is absent, the operation returns its normal no-match answer
    without transcoding or scanning: empty list, exhausted iterator,
-   `None`, or `False`.
+   `None`, `False`, the one-element `split` list, or the unchanged
+   `sub`/`subn` result (see 6).
 4. **Be conservative at compile time.** Infinite literal sequences,
    empty literals, non-ASCII first bytes, NUL, more than three distinct
    first bytes, or a parse failure all disable the prefilter. The
@@ -54,11 +56,17 @@ conservative: a false "impossible" answer would silently drop matches.
    `re` also returns a normal result because it never encodes. Strings
    that do reach the transcoder still raise, so full surrogate parity
    is a separate task in `plan.md`.
-6. **The query paths opt in explicitly.** `findall`, `finditer`,
-   `search`, `match`/`prefixmatch`, `fullmatch`, and `is_match` use the
-   filtered haystack. `split`/`sub`/`subn` keep the unfiltered path for
-   now: their no-match answers must reproduce the current `str`/`bytes`
-   copy and subclass behavior, which is separate work.
+6. **Every text method opts in explicitly.** `findall`, `finditer`,
+   `search`, `match`/`prefixmatch`, `fullmatch`, `is_match`, `split`,
+   `sub` and `subn` use the filtered haystack. Their no-match answers
+   are what `re` returns for a string with nothing to replace: `split`
+   gives `[string]`, `sub` gives the string, `subn` gives
+   `(string, 0)`, where the string is the haystack itself, as `re`
+   returns it for an exact `str`. `sub`/`subn` still parse `repl`
+   first, so an invalid template raises as before, and a callable
+   `repl` is not called. A `str` subclass instance is not compact, so
+   it never reaches the prefilter and takes the transcode path for
+   every method (its result is a plain `str` copy, as in `re`).
 
 ## Consequences
 

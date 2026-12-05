@@ -11,6 +11,12 @@ measurement noise floor with the same protocol.
 
     python benchmarks/ab.py --bench homepage --aa --samples 10
 
+    python benchmarks/ab.py --bench telegram --op sub --pattern '@[a-z]{5,}' \\
+        --forms str --baseline var/baseline-so --candidate var/candidate-so
+
+`--op` (findall, split, sub, subn) and `--pattern` apply to the telegram
+bench only; see `telegram.py`.
+
 Each side directory must contain an importable rurex extension (for
 example `rurex.cpython-313-x86_64-linux-gnu.so`). With no directory the
 currently installed rurex is used. The whole paired matrix holds
@@ -98,6 +104,11 @@ def main():
     ap.add_argument("--min-efficiency", type=float, default=None)
     ap.add_argument("--retries", type=int, default=None)
     ap.add_argument("--max-load", type=float, default=None)
+    ap.add_argument("--op", default="",
+                    choices=("", "findall", "split", "sub", "subn"),
+                    help="telegram only: findall (default), split, sub, subn")
+    ap.add_argument("--pattern", default="",
+                    help="telegram only: replace the benchmark pattern")
     ap.add_argument("--baseline", default="")
     ap.add_argument("--candidate", default="")
     ap.add_argument("--aa", action="store_true",
@@ -108,6 +119,12 @@ def main():
 
     if args.aa:
         args.candidate = args.baseline
+    if (args.op or args.pattern) and args.bench != "telegram":
+        ap.error("--op and --pattern apply to --bench telegram only")
+    if args.op:
+        os.environ["RUREX_TG_OP"] = args.op
+    if args.pattern:
+        os.environ["RUREX_TG_PATTERN"] = args.pattern
     if args.min_efficiency is not None:
         os.environ["RUREX_MIN_EFFICIENCY"] = str(args.min_efficiency)
     if args.retries is not None:
@@ -170,6 +187,12 @@ def main():
         "baseline": args.baseline,
         "candidate": args.candidate,
         "aa": args.aa,
+        # The children inherit these variables, so record what they saw;
+        # the homepage bench ignores them.
+        "op": (os.environ.get("RUREX_TG_OP") or None)
+        if args.bench == "telegram" else None,
+        "pattern": (os.environ.get("RUREX_TG_PATTERN") or None)
+        if args.bench == "telegram" else None,
         "samples": args.samples,
         "warmup_s": args.warmup,
         "min_efficiency": args.min_efficiency,
