@@ -54,8 +54,10 @@ Smoke check:
 -D warnings` (with and without the `counters` feature), `cargo test`, and
 `make test-all`. `make test-all` builds the counting test extension
 (`make build-test`), runs `pytest tests/` with `RUREX_REQUIRE_COUNTERS=1`,
-runs the conformance suites, and reinstalls the plain release build (so
-the installed artifact stays benchmark-ready). The pytest suite and each
+runs the conformance suites, reinstalls the plain release build and runs
+the suite against it once more (the work-counting tests skip there), so
+the installed artifact stays benchmark-ready and the configuration users
+install is the one that was tested. The pytest suite and each
 conformance suite run in their own process, because the CPython harness
 replaces `re` process-wide (see `spec/docs/testing.md`).
 

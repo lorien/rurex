@@ -49,9 +49,10 @@ skip becomes a failure. CI and `make test-all` set it. Do not add
 2. `cargo test` — pass.
 3. `make test-all` — pass. It builds the counting test extension, runs
    the pytest suite with `RUREX_REQUIRE_COUNTERS=1`, runs each
-   conformance suite in its own process (see "Oracle guard" below), and
-   reinstalls the plain release build, which leaves the installed
-   extension benchmark-ready.
+   conformance suite in its own process (see "Oracle guard" below),
+   reinstalls the plain release build and runs the suite against it once
+   more, which leaves the installed extension benchmark-ready; the
+   work-counting tests skip in that last run.
 4. `python -c "import rurex"` — imports cleanly in a fresh interpreter.
 5. No hard-coded credentials anywhere in the change.
 6. If the work publishes benchmark numbers: they were measured on the
@@ -66,7 +67,11 @@ CI runs the same checks on every push and PR to `main`
 job builds the extension with `maturin develop --features counters`,
 runs `pytest` with `RUREX_REQUIRE_COUNTERS=1`, and
 runs the conformance suites (below) on every matrix cell, Python
-3.10–3.15 plus the free-threaded builds (ADR-0021). Runs and logs:
+3.10–3.15 plus the free-threaded builds (ADR-0021). The 3.13 and 3.14t
+cells then build the release wheel, install it from the built file,
+check that it carries no `_counters` and that its metadata still names
+the declared keywords and classifiers, and run the suite again: that is
+the configuration users install (issue #4). Runs and logs:
 https://github.com/lorien/rurex/actions
 
 ## Oracle guard: never share a process with the `re` shim
