@@ -131,3 +131,21 @@ jobs:
           pip install --disable-pip-version-check --quiet --force-reinstall \
             "$RUNNER_TEMP"/abi3-wheels/rurex-*-cp310-abi3-*.whl
           python -m pytest tests/test_match_bytes_like.py tests/test_buffers.py -q
+
+      # What users install: the release wheel, no test-only feature,
+      # imported from site-packages rather than the develop build. The
+      # work-counter tests skip here; the rest runs against the shipped
+      # configuration, metadata included (issue #4).
+      - name: Shipped configuration (release wheel, no counters)
+        if: ${{ matrix.python-version == '3.13' || matrix.python-version == '3.14t' }}
+        env:
+          # Cleared on purpose: the work-counting fixture fails rather
+          # than skips when this is 1, and this build has no counters.
+          RUREX_REQUIRE_COUNTERS: ""
+        run: |
+          source .venv/bin/activate
+          maturin build --release --out dist
+          .venv/bin/pip install --quiet --disable-pip-version-check \
+            --force-reinstall dist/*.whl
+          python -c "import rurex; assert not hasattr(rurex, '_counters'), 'counters build still installed'"
+          python -m pytest tests/ -q

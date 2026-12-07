@@ -51,12 +51,14 @@ test-conformance:
 
 # Final checks: the counter tests need the `build-test` extension, so a
 # missing counter fails here instead of skipping. The plain release build
-# goes back in last so a benchmark run afterwards measures the optimized
-# extension, not a debug or counting one.
+# goes back in last, and the suite runs once more against it, so the
+# installed artifact stays benchmark-ready and the configuration users
+# install is the one that was tested (issue #4).
 test-all: build-test
 	RUREX_REQUIRE_COUNTERS=1 $(PYTHON) -m pytest tests/ -q
 	$(MAKE) test-conformance
 	$(MAKE) build-release
+	RUREX_REQUIRE_COUNTERS= $(PYTHON) -m pytest tests/ -q
 
 fmt:
 	cargo fmt --check

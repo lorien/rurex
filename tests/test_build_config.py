@@ -8,6 +8,8 @@ job) turn it on.
 import pathlib
 import sys
 
+import pytest
+
 if sys.version_info >= (3, 11):
     import tomllib
 else:
@@ -32,3 +34,35 @@ def test_release_workflow_never_mentions_counters():
     # explicitly (`--features abi3`), so the word appearing at all means a
     # release build could enable the counters.
     assert "counters" not in (ROOT / ".github/workflows/release.yml").read_text()
+
+
+def _wheel_metadata():
+    wheels = sorted((ROOT / "dist").glob("rurex-*.whl"))
+    if not wheels:
+        pytest.skip(
+            "no wheel in dist/; build one with "
+            "`maturin build --release --out dist`"
+        )
+    import zipfile
+
+    with zipfile.ZipFile(wheels[-1]) as wheel:
+        name = next(n for n in wheel.namelist() if n.endswith("METADATA"))
+        return wheel.read(name).decode()
+
+
+def test_wheel_metadata_carries_the_declared_keywords_and_classifiers():
+    """The wheel users install carries what `pyproject.toml` declares.
+
+    CI installs the release wheel in the 3.13 and 3.14t cells and runs
+    this suite, so a metadata field dropped from the build fails there
+    (issue #4).
+    """
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    meta = _wheel_metadata()
+    keywords_line = next(
+        line for line in meta.splitlines() if line.startswith("Keywords:")
+    )
+    declared = [k.strip() for k in keywords_line[len("Keywords:") :].split(",")]
+    assert declared == project["keywords"]
+    for classifier in project["classifiers"]:
+        assert f"Classifier: {classifier}" in meta
