@@ -163,6 +163,26 @@ pattern) to A/B other operations on the same corpus. They are passed to
 `telegram.py` run refuses to start with either set, so the published
 `telegram_results.json` cannot be overwritten by A/B work.
 
+The driver is one, the workload modules are one per measurement shape:
+`telegram.py` and `frontend_html.py` are findall-shaped corpus runs, and
+`synthetic.py` times **single calls** on synthetic documents — a literal
+and a group-reference `sub`, a zero-width pattern, a non-ASCII haystack,
+a document whose result has to be restored from a lone surrogate, and a
+cold UCS-to-UTF-8 transcode probe:
+
+    python benchmarks/ab.py --bench synthetic --threads 1 --samples 6 \
+        --forms literal-str,group-str --baseline A --candidate B
+
+`--forms` names one scenario per form (`synthetic.py` lists them; the
+registry is `FORMS`), and every document holds the same number of
+characters and marker tokens, so a row difference is a difference in the
+operation or in the storage kind. A point reports a `check` field — a
+checksum of its result — and the driver aborts when the two sides
+disagree, because a build that produces the wrong result, or skips the
+work, would otherwise read as a speedup; points without a checksum (the
+corpus modules) are not compared. `synthetic.py` publishes nothing: its
+numbers are review evidence, not a page.
+
 The real-world pages (`telegram-benchmark.md`,
 `homepage-benchmark.md`) publish the median of three complete runs. Run
 the benchmark three times, copy each result file, then merge them:

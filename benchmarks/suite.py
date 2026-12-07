@@ -15,6 +15,7 @@ variable": their sweep is the haystack's storage kind and, for `str`,
 the state of CPython's UTF-8 cache. See ADR-0025.
 """
 
+import ctypes
 import random
 
 
@@ -440,11 +441,19 @@ REGIMES = (
 # is what makes every regime hold the same number of units, words,
 # spaces and (every `MARK_EVERY`-th unit) marker tokens, so rows differ
 # only in the encoding they cost.
+#
+# `surrogate` is not a regime: it is the UCS-4 unit with one word broken
+# by a lone surrogate, the document `synthetic.py` measures the mapped
+# transcode on. A lone surrogate is below `0x10000`, so on its own it
+# would only buy 2-byte storage; it is the astral code point that keeps
+# the kind at `ucs4`, and the lone surrogate that makes the UTF-8 cache
+# impossible to fill, so every call transcodes.
 _UNITS = {
     "ascii": "the quick brown fox jumps\n",
     "latin1": "café naïve résumé déjà vu\n",
     "ucs2": "привет мир данные здесь и\n",
     "ucs4": "привет мир данные здесь \U0001F600\n",
+    "surrogate": "привет мир д\ud800нные здесь \U0001F600\n",
 }
 MARK_EVERY = 8
 
@@ -459,29 +468,39 @@ def regime_warm(regime):
     return regime.endswith("-warm")
 
 
-def _unit_count(chars):
+def _unit_count(chars, token=None):
     """Units needed for every storage kind to reach `chars`.
 
-    Counted from the shortest unit, so all kinds build the same number
-    of units and therefore carry the same number of marker tokens; the
-    tail is then cut to exactly `chars` for every kind.
+    Counted from the shortest unit that can be emitted — the plain one,
+    or the token-marked one when a token is given; the marker replaces
+    the first word, so it is usually the shorter of the two. No kind may
+    fall short, and the tail is then cut to exactly `chars` for every
+    kind, so all kinds hold the same number of units and therefore carry
+    the same number of marker tokens.
     """
-    return -(-chars // min(len(u) for u in _UNITS.values()))
+    lengths = []
+    for unit in _UNITS.values():
+        lengths.append(len(unit))
+        if token is not None:
+            lengths.append(len(token) + 1 + len(unit.split(" ", 1)[1]))
+    return -(-chars // min(lengths))
 
 
 def script_text(kind, chars=REGIME_CHARS, token=None, every=MARK_EVERY):
     """The fixed document rendered in one storage kind.
 
-    Every regime gets exactly `chars` characters, the same number of
-    units and, when `token` is given, the same number of marker tokens,
-    so rows differ only in the encoding they cost.
+    Every kind gets exactly `chars` characters and the same number of
+    units, so rows differ only in the encoding they cost. With a `token`,
+    the same units carry the marker in every kind; the marker count is
+    then equal within the tail cut's tolerance, because the token
+    replaces a word whose width depends on the script.
     """
     unit = _UNITS[kind]
     marked = unit
     if token is not None:
         marked = token + " " + unit.split(" ", 1)[1]
     out = []
-    for i in range(_unit_count(chars)):
+    for i in range(_unit_count(chars, token)):
         out.append(marked if i % every == 0 else unit)
     return "".join(out)[:chars]
 
@@ -492,6 +511,23 @@ def regime_text(regime, chars=REGIME_CHARS, token=None, every=MARK_EVERY):
     kind = regime_kind(regime)
     text = script_text(kind, chars, token, every)
     return text.encode("utf-8") if regime == "bytes" else text
+
+
+def warm_utf8_cache(text):
+    """Fill CPython's per-string UTF-8 cache, so the haystack is
+    borrowed rather than transcoded.
+
+    `PyUnicode_AsUTF8` is the only way into that cache, so this is the
+    engine-independent warmer: it makes the storage state a property of
+    the document, not of the library under test. `benchmarks/run.py`
+    keeps its own warmer on purpose — the warm rows there must prove
+    that *rurex* fills the cache (ADR-0025) — while this one is used
+    where both A/B sides have to start from the same state.
+    """
+    ctypes.pythonapi.PyUnicode_AsUTF8.argtypes = [ctypes.py_object]
+    ctypes.pythonapi.PyUnicode_AsUTF8.restype = ctypes.c_char_p
+    ctypes.pythonapi.PyUnicode_AsUTF8(text)
+    return text
 
 
 _ENCODING_TITLES = {
