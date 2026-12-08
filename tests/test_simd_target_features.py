@@ -12,13 +12,11 @@ The rule is inverted from "does this function look like it uses AVX2" to
 reach an intrinsic through another helper, so no text search can tell
 whether the attribute is needed.
 
-`bmi2` is a split rule, and the split is deliberate. A function that uses
-`pext`/`pdep` itself, or that calls one that does, must carry `bmi2` —
-including an allowlisted function, which may not use an intrinsic at all.
-What an allowlisted function *may* do is call an attributed helper:
-`transcode` hands the work to the kernel exactly once per call, after
-`supported()`, and that one un-inlined call is what the dispatcher exists
-to make.
+`bmi2` is a split rule, and the split is deliberate. The *use* half binds
+every function, allowlist included: using `pext`/`pdep` itself requires the
+attribute. The *call* half exempts allowlisted functions: `transcode` hands
+the work to the kernel exactly once per call, after `supported()`, and that
+one un-inlined call is what the dispatcher exists to make.
 
 Comments are removed before any rule reads the text, so prose cannot
 satisfy or trip a check; an attribute counts only when it is a
@@ -147,6 +145,24 @@ def has_feature(item, feature):
     return False
 
 
+def wrapped_target_feature_offenders(text=None):
+    """Items whose AVX2 attribute is hidden inside a `cfg_attr`.
+
+    A text guard cannot evaluate a condition, so it does not guess: a
+    `cfg_attr(..., target_feature(enable = "avx2"))` may or may not apply,
+    and the supported form is the attribute written directly. Reporting it
+    keeps that a decision rather than a silent pass or a mystery failure.
+    """
+    return [
+        item["name"]
+        for item in items(text)
+        if any(
+            "cfg_attr(" in attribute and "target_feature(" in attribute
+            for attribute in item["attributes"]
+        )
+    ]
+
+
 def calls(item, names):
     """Whether the item's body calls one of `names`, turbofish included."""
     return any(
@@ -222,6 +238,15 @@ def test_every_function_that_reaches_bmi2_carries_bmi2():
     assert not offenders, (
         "these functions reach pext/pdep without "
         f'#[target_feature(enable = "bmi2")]: {offenders}'
+    )
+
+
+def test_no_avx2_attribute_hides_inside_cfg_attr():
+    offenders = wrapped_target_feature_offenders()
+    assert not offenders, (
+        "these functions hide their target feature inside a cfg_attr: "
+        f"{offenders}. A text guard cannot evaluate the condition, so write "
+        '#[target_feature(enable = "avx2")] directly.'
     )
 
 
@@ -318,6 +343,15 @@ def test_a_cfg_attr_wrapped_attribute_does_not_count():
     )) == ["helper"]
 
 
+def test_another_feature_name_does_not_satisfy_avx2():
+    # A guard that accepted any `enable` would pass every other test.
+    assert avx2_offenders(with_test_module(
+        '#[target_feature(enable = "sse2")]\n'
+        "unsafe fn helper(v: u32) -> u32 { unsafe { "
+        "_mm256_loadu_si256(v as *const _) as u32 } }\n"
+    )) == ["helper"]
+
+
 def test_a_comma_separated_enable_list_counts():
     # rustc accepts `enable = "avx2,bmi2"` and enables both.
     assert avx2_offenders(with_test_module(
@@ -368,16 +402,29 @@ def test_an_allowlisted_caller_is_exempt_but_a_plain_caller_is_not():
 
 
 def test_a_comment_mentioning_the_helper_is_not_a_call():
-    # The comment names the same helper the rule looks for, so disabling
-    # comment stripping makes this test fail.
+    # The caller is *not* allowlisted, so the call rule applies to it; the
+    # comment names the helper the rule looks for. Disabling comment
+    # stripping (or making `calls` always true) makes `caller` an offender
+    # and this test fail.
     assert bmi2_offenders(with_test_module(
         '#[target_feature(enable = "bmi2")]\n'
         "unsafe fn bits(v: u32) -> u32 { v }\n"
-        "unsafe fn transcode(v: u32) -> u32 {\n"
-        "    // bits(v) is called once per chunk elsewhere\n"
+        "unsafe fn caller(v: u32) -> u32 {\n"
+        "    // bits(v) is called once per chunk(i) elsewhere\n"
         "    v\n"
         "}\n"
     )) == []
+
+
+def test_a_wrapped_attribute_is_reported_rather_than_assumed():
+    text = with_test_module(
+        '#[cfg_attr(target_arch = "x86_64", '
+        'target_feature(enable = "avx2"))]\n'
+        "unsafe fn helper(v: u32) -> u32 { v }\n"
+    )
+    assert wrapped_target_feature_offenders(text) == ["helper"]
+    # It is also a missing attribute, since the guard will not guess.
+    assert avx2_offenders(text) == ["helper"]
 
 
 def test_a_block_comment_holding_the_marker_does_not_truncate_the_scan():

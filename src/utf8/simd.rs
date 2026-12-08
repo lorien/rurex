@@ -45,7 +45,10 @@
 //! (the dispatcher), `scalar_into` (the scalar encoder), `supported`, and
 //! the compile-time table builder. Those four may not use an intrinsic
 //! themselves; what `transcode` may do is call the kernel, once per call
-//! and after `supported()`, and that one un-inlined call is its purpose. That attribute is not decoration: LLVM
+//! and after `supported()`, and that one un-inlined call is its purpose.
+//! A `cfg_attr`-wrapped `target_feature` is not read as one: the guard
+//! cannot evaluate the condition, so it reports the wrapper and asks for
+//! the attribute to be written directly (ADR-0033). That attribute is not decoration: LLVM
 //! will not inline a target-feature function into a caller without it, so
 //! a helper that lacks it becomes a *call* per chunk with the stack
 //! traffic that implies. The deferred stand-in scan (ADR-0033) lost six

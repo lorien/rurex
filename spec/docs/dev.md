@@ -226,8 +226,11 @@ directly or through a helper requires it. The rule is split for the
 allowlist, deliberately: an allowlisted function may not use an intrinsic
 itself, but it may call an attributed helper — `transcode` calls the
 kernel exactly once per call, after `supported()`, and that un-inlined
-call is what the dispatcher exists to make. The allowlist also has to keep
-matching the file (`tests/test_simd_target_features.py`).
+call is what the dispatcher exists to make. A `cfg_attr`-wrapped
+`target_feature` is reported rather than read: the guard cannot evaluate
+the condition, so an AVX2 helper writes the attribute directly. The
+allowlist also has to keep matching the file
+(`tests/test_simd_target_features.py`).
 
 A floor belongs to the host and the build recipe, not to a run, so it is
 measured once and recorded: `benchmarks/floors.py --record FILE` stores the

@@ -114,10 +114,10 @@ Reading:
   cycles against B's 595.4M for identical instructions (IPC 3.85 against
   3.74), i.e. the deferred loop retires its work better as well as doing
   less of it.
-- **The +5.8% wall against B is not work.** Instructions are equal; the
-  two builds differ in code, so this is the placement effect that
-  ADR-0030/issue #10 describes, and it lands in D's favour. D is not
-  slower than a build without the guard, which is what matters.
+- **The +5.6 to +5.8% wall against B is not work** (two runs). Measures
+  are equal; the two builds differ in code, so this is the placement
+  effect that ADR-0030/issue #10 describes, and it lands in D's favour.
+  D is not slower than a build without the guard, which is what matters.
 - **A surrogate-bearing haystack pays one scan**: +3.4% instructions and
   +4.1% wall against `main` (which checks every chunk), or +9.8% and
   +9.1% against a build with no check at all, on a 256 Ki-character string

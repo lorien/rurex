@@ -24,12 +24,17 @@
 - `tests/test_simd_target_features.py`: every function in
   `src/utf8/simd.rs` carries `#[target_feature(enable = "avx2")]` unless it
   is on a four-entry allowlist (dispatcher, scalar encoder, feature
-  detection, the `const fn` table builder), with an exact attribute match,
-  a comment-tolerant attribute walk and a check that the allowlist still
-  matches the file. The rule is inverted on purpose: a helper can reach an
-  intrinsic through another helper, so no text search can decide whether
-  the attribute is needed. The file header and `dev.md` state the rule and
-  the measured consequence.
+  detection, the `const fn` table builder). The rule is inverted on
+  purpose: a helper can reach an intrinsic through another helper, so no
+  text search can decide whether the attribute is needed. The parser strips
+  comments before any rule runs, reads attributes as a list of single-line
+  `#[target_feature(...)]` lines, accepts comma-separated `enable` lists
+  (`"avx2,bmi2"`, which rustc does enable), and reports a `cfg_attr`-wrapped
+  attribute as an unsupported form instead of guessing whether its
+  condition applies. `bmi2` is split: the use half binds every function,
+  the call half exempts allowlisted ones. Twelve self-tests feed crafted
+  sources to the rules, so a rule that stops firing fails CI; the file
+  header and `dev.md` state the rule and the measured consequence.
 - `Counter::Scanned` (ADR-0028, `testing.md`) makes the scan visible to
   Python, and the guard also runs the scan-count assertions through the
   real entry point (the AVX2 kernel where the host has it), not only the
@@ -88,9 +93,9 @@ deferred build does no more work than one with no check at all.
 - [open] If a second character ever aliases a mapped surrogate, the
   predicate gains a conjunct and `has_stand_in` must widen. ADR-0033 says
   so in one line.
-- [open] The 5.83% wall advantage over the no-guard stub is placement, not
-  work (instructions identical). Worth remembering as an example the next
-  time a small wall delta is read as a win.
+- [open] The 5.6-5.8% wall advantage over the no-guard stub (two runs) is
+  placement, not work (instructions equal within noise). Worth remembering
+  as an example the next time a small wall delta is read as a win.
 
 ### Tooling/process
 
