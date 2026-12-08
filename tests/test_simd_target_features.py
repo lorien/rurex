@@ -352,6 +352,23 @@ def test_another_feature_name_does_not_satisfy_avx2():
     )) == ["helper"]
 
 
+def test_another_feature_name_does_not_satisfy_bmi2():
+    # The same strictness as the avx2 test above, for the sibling rule: a
+    # check that accepted any `enable` left every other bmi2 test passing.
+    assert bmi2_offenders(with_test_module(
+        '#[target_feature(enable = "sse2")]\n'
+        "unsafe fn bits(v: u32) -> u32 { unsafe { _pext_u32(v, 1) } }\n"
+    )) == ["bits"]
+    # The call half too: a caller credited with the wrong feature is still
+    # missing bmi2 when it reaches a bmi2 helper.
+    assert bmi2_offenders(with_test_module(
+        '#[target_feature(enable = "bmi2")]\n'
+        "unsafe fn bits(v: u32) -> u32 { v }\n"
+        '#[target_feature(enable = "sse2")]\n'
+        "unsafe fn caller(v: u32) -> u32 { bits(v) }\n"
+    )) == ["caller"]
+
+
 def test_a_comma_separated_enable_list_counts():
     # rustc accepts `enable = "avx2,bmi2"` and enables both.
     assert avx2_offenders(with_test_module(
