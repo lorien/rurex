@@ -29,6 +29,20 @@ because otherwise a build that produces the wrong result — or skips the
 work — would read as a speedup. The corpus modules report no checksum,
 so they are never compared.
 
+Two floors, because they bound different things. `--aa` runs the same
+extension on both sides, which bounds the noise of one build. A real A/B
+compares two builds of the same source, and the compiler places the hot
+loops differently between them (`lto = "fat"`, `codegen-units = 1`), which
+`--aa` cannot see: `--layout-floor DIR` takes a second build of the same
+source whose layout only has moved, runs the same matrix against it, and
+refuses a directory whose extension is byte-identical to the baseline. On
+a build whose per-call cost is small, that floor is several percent.
+
+`--instructions` wraps every child in `perf stat -e instructions` and
+reports the instruction ratio beside the wall ratio. Instructions do not
+move with layout, so they are what separates "does less work" from "lands
+in a better place" — a claim below the layout floor needs them.
+
 Each side directory must contain an importable rurex extension (for
 example `rurex.cpython-313-x86_64-linux-gnu.so`). With no directory the
 currently installed rurex is used. The whole paired matrix holds
@@ -36,10 +50,12 @@ currently installed rurex is used. The whole paired matrix holds
 """
 
 import argparse
+import hashlib
 import json
 import os
 import pathlib
 import random
+import shutil
 import statistics
 import subprocess
 import sys
@@ -103,30 +119,113 @@ def py_path(directory, env):
     return env
 
 
-def run_point(python, bench, nthreads, form, directory, warmup):
+def extension_fingerprint(directory):
+    """A fingerprint of every extension file in a side directory.
+
+    `None` when the directory has no extension of its own (the installed
+    one is then used) or when it cannot be read, in which case the caller
+    cannot prove that a floor build differs from the baseline.
+    """
+    if not directory:
+        return None
+    root = pathlib.Path(directory)
+    files = sorted(p for p in root.rglob("*.so") if p.is_file())
+    if not files:
+        return None
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def same_build(first, second):
+    """True when two side directories hold byte-identical extensions."""
+    left = extension_fingerprint(first)
+    right = extension_fingerprint(second)
+    return left is not None and left == right
+
+
+def parse_perf_count(text, event="instructions"):
+    """One counter from `perf stat -x,` CSV output.
+
+    A row is `value,unit,event,...`, so the event name identifies it. A
+    hybrid CPU reports the event once per core type (`cpu_core/instructions`
+    and `cpu_atom/instructions`), so every row that names the event is
+    summed; the count is plain digits, but thousands separators are
+    stripped anyway in case an older `perf` prints them.
+    """
+    total = 0
+    found = False
+    for line in text.splitlines():
+        fields = line.strip().split(",")
+        if len(fields) < 3:
+            continue
+        name = fields[2]
+        if name != event and not name.endswith(f"/{event}/"):
+            continue
+        total += int(fields[0].replace(" ", "").replace("\u2009", ""))
+        found = True
+    if not found:
+        raise ValueError(f"no {event} count in perf output: {text!r}")
+    return total
+
+
+def perf_required():
+    """The error for `--instructions` on a host without usable `perf`."""
+    if shutil.which("perf") is None:
+        return "--instructions needs `perf` on PATH (Linux perf_event)"
+    return None
+
+
+def run_point(python, bench, nthreads, form, directory, warmup,
+              instructions=False, iterations=None):
     env = dict(os.environ)
     env["RUREX_WARMUP"] = str(warmup)
+    if instructions:
+        # The CPU warm-up exists to stabilise wall time; it also adds a
+        # variable chunk of instructions to the total, which is the one
+        # thing this mode must not have.
+        env["RUREX_WARMUP"] = "0"
+    if iterations:
+        # A fixed count instead of the workload's calibration: the calibrated
+        # count differs per build, and the instruction total would then
+        # measure the calibration rather than the work.
+        env["RUREX_ITERATIONS"] = str(iterations)
     env = py_path(directory, env)
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
         out = tf.name
+    perf_out = None
+    command = [
+        python,
+        str(SCRIPTS[bench]),
+        "--point",
+        "rurex",
+        str(nthreads),
+        form,
+        out,
+    ]
+    if instructions:
+        with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as pf:
+            perf_out = pf.name
+        command = [
+            "perf", "stat", "-x,", "-e", "instructions", "-o", perf_out,
+        ] + command
     try:
         subprocess.run(
-            [
-                python,
-                str(SCRIPTS[bench]),
-                "--point",
-                "rurex",
-                str(nthreads),
-                form,
-                out,
-            ],
+            command,
             check=True,
             env=env,
             stdout=subprocess.DEVNULL,
         )
         data = json.loads(pathlib.Path(out).read_text())
+        if instructions:
+            data["instructions"] = parse_perf_count(
+                pathlib.Path(perf_out).read_text()
+            )
     finally:
         pathlib.Path(out).unlink(missing_ok=True)
+        if perf_out is not None:
+            pathlib.Path(perf_out).unlink(missing_ok=True)
     return data
 
 
@@ -140,6 +239,127 @@ def bootstrap_ci(samples, rounds=2000, seed=1234):
         meds.append(statistics.median(pick))
     meds.sort()
     return meds[int(0.025 * rounds)], meds[int(0.975 * rounds)]
+
+
+def run_matrix(args, rng, forms, candidate, floor=None):
+    """One paired matrix: `args.baseline` against `candidate`.
+
+    `floor` labels the run when the "candidate" is a second build of the
+    baseline, used to measure layout noise, so those rows cannot be
+    mistaken for a comparison of two different sources.
+    """
+    results = []
+    for nthreads in parse_csv(args.threads, int):
+        for form in forms:
+            base = []
+            cand = []
+            base_checks = []
+            cand_checks = []
+            base_instructions = []
+            cand_instructions = []
+            per_call_instructions = True
+            for _ in range(args.samples):
+                order = ["baseline", "candidate"]
+                rng.shuffle(order)
+                for side in order:
+                    directory = (
+                        args.baseline if side == "baseline" else candidate
+                    )
+                    point = run_point(
+                        args.python,
+                        args.bench,
+                        nthreads,
+                        form,
+                        directory,
+                        warmup=args.warmup,
+                        instructions=args.instructions,
+                        iterations=args.iterations if args.instructions else None,
+                    )
+                    (base if side == "baseline" else cand).append(
+                        point["wall_s"]
+                    )
+                    (base_checks if side == "baseline"
+                     else cand_checks).append(point.get(CHECK_FIELD))
+                    if args.instructions:
+                        # A point whose work scales with a calibrated
+                        # iteration count reports that count, so the total is
+                        # read per call. A single-pass point reports none and
+                        # its total is the pass, the same work on both sides.
+                        calls = (point.get("measurement") or {}).get("calls")
+                        if not calls:
+                            per_call_instructions = False
+                        value = (point["instructions"] / calls if calls
+                                 else point["instructions"])
+                        (base_instructions if side == "baseline"
+                         else cand_instructions).append(value)
+                mismatch = check_mismatch(base_checks, cand_checks)
+                if mismatch is not None:
+                    raise SystemExit(
+                        f"result checksum mismatch: {args.bench} {form} "
+                        f"threads={nthreads}: baseline={mismatch[0]} "
+                        f"candidate={mismatch[1]} - the two sides did not "
+                        "do the same work, so their wall times are not "
+                        "comparable"
+                    )
+            ratios = [(c - b) / b for b, c in zip(base, cand)]
+            med = statistics.median(ratios)
+            lo, hi = bootstrap_ci(ratios)
+            row = {
+                "threads": nthreads,
+                "input": form,
+                "floor": floor,
+                "baseline": base,
+                "candidate": cand,
+                "check": base_checks[0],
+                "check_compared": (base_checks[0] is not None
+                                   and cand_checks[0] is not None),
+                "ratio_median": med,
+                "ratio_mean": statistics.mean(ratios),
+                "ratio_ci95": [lo, hi],
+                "baseline_median": statistics.median(base),
+                "candidate_median": statistics.median(cand),
+            }
+            if args.instructions:
+                ins = [(c - b) / b
+                       for b, c in zip(base_instructions, cand_instructions)]
+                row["baseline_instructions"] = base_instructions
+                row["candidate_instructions"] = cand_instructions
+                row["instructions_per_call"] = per_call_instructions
+                row["instructions_ratio_median"] = statistics.median(ins)
+            results.append(row)
+            label = f"floor={floor} " if floor else ""
+            line = (
+                f"threads={nthreads} {label}{form:14} "
+                f"base={row['baseline_median']:.3f}s "
+                f"cand={row['candidate_median']:.3f}s "
+                f"ratio={med:+.4f} "
+            )
+            if lo is not None:
+                line += f"ci95=[{lo:+.4f},{hi:+.4f}] "
+            if args.instructions:
+                line += f"ins={row['instructions_ratio_median'] * 100:+.2f}%"
+            print(line, flush=True)
+    return results
+
+
+def check_layout_floor(ap, baseline, layout_floor):
+    """Refuse a floor build that cannot be shown to differ from the baseline."""
+    if not baseline:
+        ap.error("--layout-floor needs --baseline: the floor is the same "
+                 "source, built again")
+    if layout_floor == baseline:
+        ap.error("--layout-floor is --baseline; build the same source with "
+                 "a different layout instead")
+    if same_build(baseline, layout_floor):
+        ap.error(
+            "--layout-floor is byte-identical to --baseline, so it measures "
+            "nothing but sampling noise; build the same source with a layout "
+            "perturbation, for example "
+            "RUSTFLAGS='-C llvm-args=-align-all-functions=5'"
+        )
+    if extension_fingerprint(layout_floor) is None:
+        print("warning: cannot fingerprint the floor build; it is used as "
+              "given", file=sys.stderr)
 
 
 def main():
@@ -163,6 +383,15 @@ def main():
     ap.add_argument("--candidate", default="")
     ap.add_argument("--aa", action="store_true",
                     help="run the same extension on both sides")
+    ap.add_argument("--layout-floor", default="",
+                    help="a second build of the same source whose layout "
+                         "only has moved; the same matrix runs against it as "
+                         "a layout-noise floor")
+    ap.add_argument("--instructions", action="store_true",
+                    help="count instructions per point with `perf stat`")
+    ap.add_argument("--iterations", type=int, default=50,
+                    help="fixed timed-round iterations under --instructions "
+                         "(the calibrated count differs per build)")
     ap.add_argument("--json", default="")
     ap.add_argument("--seed", type=int, default=1234)
     args = ap.parse_args()
@@ -181,73 +410,21 @@ def main():
         os.environ["RUREX_RETRIES"] = str(args.retries)
     if args.max_load is not None:
         os.environ["RUREX_MAX_LOAD"] = str(args.max_load)
+    if args.instructions:
+        reason = perf_required()
+        if reason:
+            ap.error(reason)
+    if args.layout_floor:
+        check_layout_floor(ap, args.baseline, args.layout_floor)
+
     rng = random.Random(args.seed)
-    results = []
     forms = parse_csv(args.forms or FORMS_DEFAULTS[args.bench])
-    for nthreads in parse_csv(args.threads, int):
-        for form in forms:
-            base = []
-            cand = []
-            base_checks = []
-            cand_checks = []
-            for _ in range(args.samples):
-                order = ["baseline", "candidate"]
-                rng.shuffle(order)
-                for side in order:
-                    directory = (
-                        args.baseline if side == "baseline" else args.candidate
-                    )
-                    point = run_point(
-                        args.python,
-                        args.bench,
-                        nthreads,
-                        form,
-                        directory,
-                        args.warmup,
-                    )
-                    (base if side == "baseline" else cand).append(
-                        point["wall_s"]
-                    )
-                    (base_checks if side == "baseline" else cand_checks).append(
-                        point.get(CHECK_FIELD)
-                    )
-                mismatch = check_mismatch(base_checks, cand_checks)
-                if mismatch is not None:
-                    raise SystemExit(
-                        f"result checksum mismatch: {args.bench} {form} "
-                        f"threads={nthreads}: baseline={mismatch[0]} "
-                        f"candidate={mismatch[1]} — the two sides did not "
-                        "do the same work, so their wall times are not "
-                        "comparable"
-                    )
-            ratios = [(c - b) / b for b, c in zip(base, cand)]
-            med = statistics.median(ratios)
-            lo, hi = bootstrap_ci(ratios)
-            row = {
-                "threads": nthreads,
-                "input": form,
-                "baseline": base,
-                "candidate": cand,
-                "check": base_checks[0],
-                "check_compared": (base_checks[0] is not None
-                                   and cand_checks[0] is not None),
-                "ratio_median": med,
-                "ratio_mean": statistics.mean(ratios),
-                "ratio_ci95": [lo, hi],
-                "baseline_median": statistics.median(base),
-                "candidate_median": statistics.median(cand),
-            }
-            results.append(row)
-            print(
-                f"threads={nthreads} {form:14} "
-                f"base={row['baseline_median']:.3f}s "
-                f"cand={row['candidate_median']:.3f}s "
-                f"ratio={med:+.4f} "
-                f"ci95=[{lo:+.4f},{hi:+.4f}]"
-                if lo is not None
-                else f"threads={nthreads} {form} ratio={med:+.4f}",
-                flush=True,
-            )
+    results = run_matrix(args, rng, forms, args.candidate)
+    floor_results = None
+    if args.layout_floor:
+        floor_results = run_matrix(
+            args, rng, forms, args.layout_floor, floor="layout"
+        )
 
     payload = {
         "bench": args.bench,
@@ -255,6 +432,8 @@ def main():
         "baseline": args.baseline,
         "candidate": args.candidate,
         "aa": args.aa,
+        "layout_floor": args.layout_floor or None,
+        "instructions": args.instructions,
         "forms": forms,
         # The children inherit these variables, so record what they saw;
         # the homepage bench ignores them.
@@ -269,6 +448,20 @@ def main():
         "max_load": args.max_load,
         "results": results,
     }
+    if floor_results is not None:
+        payload["layout_floor_results"] = floor_results
+        print("candidate against the layout floor of the same source:",
+              flush=True)
+        for row, floor_row in zip(results, floor_results):
+            ins = ("" if "instructions_ratio_median" not in row else
+                   f" ins={row['instructions_ratio_median'] * 100:+.2f}%")
+            print(
+                f"  threads={row['threads']} {row['input']:14} "
+                f"candidate={row['ratio_median'] * 100:+7.2f}% "
+                f"layout_floor={floor_row['ratio_median'] * 100:+7.2f}%"
+                f"{ins}",
+                flush=True,
+            )
     if args.json:
         pathlib.Path(args.json).write_text(json.dumps(payload, indent=2))
         print(f"wrote {args.json}")

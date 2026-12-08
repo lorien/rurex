@@ -355,25 +355,6 @@ def test_checksums_are_compared_only_when_both_sides_report_one():
     assert ab.check_mismatch([agree, differ], [agree]) == [agree, differ]
 
 
-def run_driver(monkeypatch, tmp_path, point_checks):
-    """Drive `ab.main()` with the child process stubbed out."""
-    import ab
-
-    def fake_run_point(python, bench, nthreads, form, directory, warmup):
-        return {"wall_s": 1.0 if directory == "a" else 0.9,
-                "check": point_checks(directory)}
-
-    monkeypatch.setattr(ab, "run_point", fake_run_point)
-    out = tmp_path / "ab.json"
-    monkeypatch.setattr(sys, "argv", [
-        "ab.py", "--bench", "synthetic", "--forms", "literal-str",
-        "--threads", "1", "--samples", "2", "--warmup", "0",
-        "--baseline", "a", "--candidate", "b", "--json", str(out),
-    ])
-    ab.main()
-    return json.loads(out.read_text())
-
-
 def test_the_driver_aborts_when_the_two_sides_do_different_work(monkeypatch, tmp_path):
     import ab
 
@@ -399,3 +380,143 @@ def test_the_driver_leaves_a_point_without_a_checksum_alone(monkeypatch, tmp_pat
     row = payload["results"][0]
     assert row["check"] is None
     assert row["check_compared"] is False
+
+
+# --- the two floors and the instruction check (issue #10) -------------
+
+def test_a_perf_count_is_read_from_the_csv_row_of_its_event():
+    import ab
+
+    text = "0.14,,seconds time elapsed,,100.00,\n623617085,,instructions,,100.00,\n"
+    assert ab.parse_perf_count(text) == 623617085
+    # Thousands separators, and an unrelated counter order.
+    assert ab.parse_perf_count("1 234 567,,instructions,,\n") == 1234567
+    # A hybrid CPU reports the event once per core type; both are work.
+    hybrid = (
+        "# started on Tue Dec  8 11:11:09 2026\n"
+        "49678187,,cpu_atom/instructions/,2893790,23.00,,\n"
+        "253001491,,cpu_core/instructions/,9604691,76.00,,\n"
+    )
+    assert ab.parse_perf_count(hybrid) == 49678187 + 253001491
+    with pytest.raises(ValueError, match="no instructions count"):
+        ab.parse_perf_count("0.14,,seconds time elapsed,,\n")
+
+
+def test_a_floor_build_must_not_be_the_baseline_build(tmp_path):
+    import ab
+
+    first = tmp_path / "base" / "rurex"
+    second = tmp_path / "floor" / "rurex"
+    for directory, payload in ((first, b"same"), (second, b"same")):
+        directory.mkdir(parents=True)
+        (directory / "rurex.cpython-313-x86_64-linux-gnu.so").write_bytes(payload)
+    assert ab.same_build(str(first), str(second))
+    assert ab.extension_fingerprint(str(first)) == ab.extension_fingerprint(
+        str(second)
+    )
+    (second / "rurex.cpython-313-x86_64-linux-gnu.so").write_bytes(b"moved")
+    assert not ab.same_build(str(first), str(second))
+
+
+def test_an_installable_directory_without_an_extension_is_not_fingerprinted(tmp_path):
+    import ab
+
+    assert ab.extension_fingerprint("") is None
+    assert ab.extension_fingerprint(str(tmp_path)) is None
+
+
+def run_driver(monkeypatch, tmp_path, point_checks, extra_argv=(), point=None):
+    """Drive `ab.main()` with the child process stubbed out."""
+    import ab
+
+    def fake_run_point(python, bench, nthreads, form, directory, warmup,
+                       instructions=False, iterations=None):
+        data = {"wall_s": 1.0 if directory.endswith("a") else 0.9,
+                "check": point_checks(directory)}
+        if instructions:
+            data["instructions"] = (10_000 if directory.endswith("a")
+                                    else 9_000)
+        if point is not None:
+            data.update(point(directory, form, nthreads))
+        return data
+
+    monkeypatch.setattr(ab, "run_point", fake_run_point)
+    out = tmp_path / "ab.json"
+    monkeypatch.setattr(sys, "argv", [
+        "ab.py", "--bench", "synthetic", "--forms", "literal-str",
+        "--threads", "1", "--samples", "2", "--warmup", "0",
+        "--baseline", "a", "--candidate", "b", "--json", str(out),
+        *extra_argv,
+    ])
+    ab.main()
+    return json.loads(out.read_text())
+
+
+def test_the_instruction_ratio_is_reported_next_to_the_wall_ratio(monkeypatch, tmp_path, capsys):
+    agree = {"kind": "str", "chars": 4, "sha1": "cafe"}
+    payload = run_driver(
+        monkeypatch, tmp_path, lambda directory: dict(agree),
+        extra_argv=("--instructions",),
+    )
+    row = payload["results"][0]
+    assert payload["instructions"] is True
+    assert row["baseline_instructions"] == [10_000, 10_000]
+    assert row["candidate_instructions"] == [9_000, 9_000]
+    assert row["instructions_ratio_median"] == pytest.approx(-0.1)
+    assert "ins=-10.00%" in capsys.readouterr().out
+
+
+def test_a_layout_floor_runs_the_same_matrix_and_labels_its_rows(monkeypatch, tmp_path, capsys):
+    agree = {"kind": "str", "chars": 4, "sha1": "cafe"}
+    payload = run_driver(
+        monkeypatch, tmp_path, lambda directory: dict(agree),
+        extra_argv=("--layout-floor", "b"),
+    )
+    assert payload["layout_floor"] == "b"
+    assert [row["floor"] for row in payload["results"]] == [None]
+    assert [row["floor"] for row in payload["layout_floor_results"]] == [
+        "layout"
+    ]
+    out = capsys.readouterr().out
+    assert "floor=layout" in out
+    assert "candidate against the layout floor" in out
+
+
+def refused(monkeypatch, capsys, argv):
+    """Run the driver expecting a usage error; return what it printed."""
+    import ab
+
+    monkeypatch.setattr(sys, "argv", ["ab.py", "--bench", "synthetic",
+                                      "--forms", "literal-str", "--samples",
+                                      "1", *argv])
+    with pytest.raises(SystemExit) as excinfo:
+        ab.main()
+    assert excinfo.value.code == 2
+    return capsys.readouterr().err
+
+
+def test_the_driver_refuses_a_floor_that_is_the_baseline(monkeypatch, capsys):
+    err = refused(monkeypatch, capsys,
+                  ["--baseline", "sides/base", "--layout-floor", "sides/base"])
+    assert "--layout-floor is --baseline" in err
+
+
+def test_the_driver_refuses_a_floor_build_identical_to_the_baseline(monkeypatch, capsys, tmp_path):
+    base, floor = tmp_path / "base", tmp_path / "floor"
+    for directory in (base, floor):
+        package = directory / "rurex"
+        package.mkdir(parents=True)
+        (package / "rurex.cpython-313-x86_64-linux-gnu.so").write_bytes(b"one")
+    err = refused(monkeypatch, capsys,
+                  ["--baseline", str(base), "--layout-floor", str(floor)])
+    assert "byte-identical to --baseline" in err
+    assert "align-all-functions" in err
+
+
+def test_the_driver_refuses_instructions_without_perf(monkeypatch, capsys):
+    import ab
+
+    monkeypatch.setattr(ab, "perf_required",
+                        lambda: "--instructions needs `perf` on PATH")
+    err = refused(monkeypatch, capsys, ["--instructions"])
+    assert "--instructions needs `perf`" in err

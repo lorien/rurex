@@ -187,6 +187,30 @@ work, would otherwise read as a speedup; points without a checksum (the
 corpus modules) are not compared. `synthetic.py` publishes nothing: its
 numbers are review evidence, not a page.
 
+Two floors bound different things, and a row below the second is not a
+result. `--aa` repeats one extension, so it bounds the sampling noise of a
+single build. A real A/B compares two builds, and the compiler lays the
+hot loops out differently between them (`lto = "fat"`, `codegen-units =
+1` in `Cargo.toml`) — which `--aa` cannot see, because both of its sides
+are the same machine code. `--layout-floor DIR` takes a second build of
+the same source whose layout has only moved, for example
+
+    RUSTFLAGS='-C llvm-args=-align-all-functions=5' maturin build --release
+
+runs the same matrix against it, and refuses a directory whose extension
+is byte-identical to the baseline (that would measure nothing but sampling
+noise). On a per-call row that costs microseconds, the layout floor is
+several percent.
+
+`--instructions` adds the layout-insensitive check: each child runs under
+`perf stat -e instructions`, with a fixed iteration count
+(`--iterations`) and the CPU warm-up off, so the total measures the work
+rather than the calibration or the frequency ramp, and the row prints the
+instruction ratio beside the wall ratio. Instructions do not move with
+layout, so they are what separates "does less work" from "lands in a
+better place". It needs `perf` (Linux); the ratio is per call for a module
+that reports its call count, and per pass for the corpus runs.
+
 The real-world pages (`telegram-benchmark.md`,
 `homepage-benchmark.md`) publish the median of three complete runs. Run
 the benchmark three times, copy each result file, then merge them:

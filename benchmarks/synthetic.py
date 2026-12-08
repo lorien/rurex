@@ -38,6 +38,7 @@ Two properties the driver relies on:
 
 import hashlib
 import json
+import os
 import pathlib
 import statistics
 import sys
@@ -253,7 +254,16 @@ def _one_round(builder, iterations):
 
 
 def _calibrate(builder):
-    """Iterations that put one round just over `TARGET_S`."""
+    """Iterations that put one round just over `TARGET_S`.
+
+    `RUREX_ITERATIONS` fixes the count instead, which is what the A/B
+    driver needs to compare instruction counts between two builds: a
+    calibrated count differs per side, so the totals would measure the
+    calibration, not the work.
+    """
+    fixed = os.environ.get("RUREX_ITERATIONS")
+    if fixed:
+        return max(1, int(fixed)), len(builder())
     n = 1
     while True:
         wall, _, calls = _one_round(builder, n)
@@ -309,6 +319,8 @@ def single_point(nthreads, engine, form):
         "governor": env_before["governor"],
         "frequency_before_khz": env_before["freq_khz"],
         "frequency_after_khz": env_after["freq_khz"],
+        "iterations": iterations,
+        "calls": nthreads * iterations * calls,
     })
     return max(walls) / (iterations * calls), check, info
 
@@ -319,6 +331,8 @@ def single_point_median(nthreads, engine, form):
     for _ in range(ROUNDS):
         wall, check, info = single_point(nthreads, engine, form)
         per_call.append(wall)
+    info["rounds"] = ROUNDS
+    info["calls"] = info["calls"] * ROUNDS
     return statistics.median(per_call), check, info
 
 
