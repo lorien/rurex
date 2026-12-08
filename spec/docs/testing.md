@@ -39,7 +39,7 @@ through many patterns builds no new search state) assert counts, not
 wall-clock time (ADR-0028). They use the `counted(fn)` fixture from
 `tests/conftest.py`, which runs `fn` and returns the `rurex._counters()`
 dict (`walked`, `transcoded`, `anchored`, `searched`, `copied`, `caches`,
-`detached`).
+`detached`, `scanned`).
 `_counters` exists only in a build with the `counters` Cargo feature, so
 the tests skip on a plain build; with `RUREX_REQUIRE_COUNTERS=1` the
 skip becomes a failure. CI and `make test-all` set it. Do not add

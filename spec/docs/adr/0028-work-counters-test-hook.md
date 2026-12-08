@@ -1,7 +1,7 @@
 # Work counters behind a Cargo feature replace wall-clock cost tests
 
 Date: 2026-12-06
-Status: accepted (revised 2026-12-07: added the `copied` counter; revised 2026-12-07: `copied` also counts haystack snapshots, and the `caches` and `detached` counters were added)
+Status: accepted (revised 2026-12-07: added the `copied` counter; revised 2026-12-07: `copied` also counts haystack snapshots, and the `caches` and `detached` counters were added; revised 2026-12-08: added the `scanned` counter)
 
 ## Context
 
@@ -22,7 +22,7 @@ not report them.
 ## Decision
 
 1. **A `counters` Cargo feature, off by default.** With it, `src/counters.rs`
-   keeps seven thread-local counts and the extension gains a private
+   keeps eight thread-local counts and the extension gains a private
    `rurex._counters()` that returns them as a dict and resets them:
    `walked` (characters walked to map `pos`/`endpos` or spans to byte
    offsets), `transcoded` (characters transcoded to UTF-8), `anchored`
@@ -32,7 +32,9 @@ not report them.
    copied out of a bytes-like haystack by `Match` reads, and whole when a
    call or an iterator takes a snapshot instead of reading in place),
    `caches` (search-state bundles built, each a cold lazy DFA),
-   `detached` (scans that ran with the GIL released). Without the
+   `detached` (scans that ran with the GIL released), `scanned`
+   (stand-in-block scans of a UCS-4 haystack, ADR-0033: zero without a
+   lone surrogate, one with). Without the
    feature `counters::add` is an empty inline function and `_counters`
    does not exist.
 2. **Tests assert counts.** Each former timing test asserts exact or
@@ -42,6 +44,8 @@ not report them.
    a one-shot call over a bytearray has `copied == 0`; a scan over
    `bytes` data has `detached == 1` and over a writable buffer `0`;
    rotating through 40 patterns builds 40 `caches` once, then none;
+   a surrogate-free UCS-4 `search` has `scanned == 0` and one with a lone
+   surrogate has `scanned == 1`;
    a miss has `anchored == 1`, `searched == 0`, `walked == 0`;
    a lexer loop over n positions has `anchored == n`; an ASCII `pos` near
    the end does the same work as `pos=0`; a `search` loop has one

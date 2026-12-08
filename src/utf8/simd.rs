@@ -63,9 +63,11 @@
 //! work; the whole 8-unit chunk falls back to the scalar encoder,
 //! which raises at the first bad unit — the same first error a
 //! fully scalar pass would report. UCS-1 (Latin-1) can never fail.
-//! With surrogate stand-ins on, UCS-4 chunks are also tested for a real
-//! character from the stand-in block (one `and` + `cmpeq`, skipped once
-//! the first one is seen); see `transcode_avx2`.
+//! With surrogate stand-ins on, the stand-in block is not tested per
+//! chunk at all: a block character is only ambiguous once a surrogate
+//! has been mapped, so the whole buffer is scanned once, at the first
+//! surrogate, by `super::has_stand_in` (ADR-0033). A haystack without a
+//! surrogate pays nothing for it.
 //! Because bad lanes are diverted first, every lane that reaches the
 //! staging code is a valid code point <= U+10FFFF, which is why the
 //! length classification can use signed compares.
@@ -140,13 +142,11 @@ unsafe fn transcode_avx2(
     out: &mut Vec<u8>,
 ) -> PyResult<usize> {
     let mut written = 0usize;
-    // Whether a lone surrogate may be mapped to its stand-in code point.
-    // A UCS-4 haystack that holds a real stand-in character cannot also
-    // hold a mapped surrogate (the two would be indistinguishable): the
-    // first block character turns this off, so a later surrogate raises,
-    // and a block character after a mapped surrogate raises. The state is
-    // threaded through the chunk loop.
-    let mut stand_in = stand_in;
+    // `stand_in` (the parameter) is read only: a UCS-4 haystack that holds
+    // both a lone surrogate and a real stand-in-block character must
+    // raise, and that is proven by one whole-buffer scan at the first
+    // surrogate (`scalar_into`), not by observing block characters as
+    // they pass (ADR-0033).
     // Whether the one-off stand-in-block scan has run (ADR-0033).
     let mut scanned = false;
     let outptr = unsafe { out.as_mut_ptr().add(out.len()) };
@@ -181,7 +181,7 @@ unsafe fn transcode_avx2(
                             Src { data, len },
                             i,
                             i + 8,
-                            (&mut stand_in, mapped, &mut scanned),
+                            (stand_in, mapped, &mut scanned),
                             outptr,
                             &mut written,
                         )?
@@ -202,7 +202,7 @@ unsafe fn transcode_avx2(
                             Src { data, len },
                             i,
                             i + 8,
-                            (&mut stand_in, mapped, &mut scanned),
+                            (stand_in, mapped, &mut scanned),
                             outptr,
                             &mut written,
                         )?
@@ -226,7 +226,7 @@ unsafe fn transcode_avx2(
                 Src { data, len },
                 i,
                 len,
-                (&mut stand_in, mapped, &mut scanned),
+                (stand_in, mapped, &mut scanned),
                 outptr,
                 &mut written,
             )?
@@ -290,7 +290,12 @@ pub(crate) unsafe fn has_stand_in(len: usize, data: *const u8) -> bool {
         i += 8;
     }
     while i < len {
-        if super::in_stand_in_block(unsafe { *(data.add(i * 4) as *const u32) }) {
+        // `read_unaligned` because the caller's pointer is typed `*const
+        // u8`; the units are 4-byte aligned in fact (CPython's UCS-4 data
+        // and a Rust `Vec<u32>` both are), and this compiles to the same
+        // load on x86.
+        let unit = unsafe { (data.add(i * 4) as *const u32).read_unaligned() };
+        if super::in_stand_in_block(unit) {
             return true;
         }
         i += 1;
@@ -323,7 +328,7 @@ unsafe fn scalar_into(
     src: Src,
     from: usize,
     to: usize,
-    flags: (&mut bool, &mut bool, &mut bool),
+    flags: (bool, &mut bool, &mut bool),
     out: *mut u8,
     written: &mut usize,
 ) -> PyResult<()> {
@@ -339,14 +344,15 @@ unsafe fn scalar_into(
         };
         let c = match char::from_u32(cp) {
             Some(c) => c,
-            None if *stand_in && (0xD800..0xE000).contains(&cp) => {
+            None if stand_in && (0xD800..0xE000).contains(&cp) => {
                 // A real character from the stand-in block cannot be told
                 // from a mapped surrogate, so a haystack holding both
                 // raises. Scan the whole buffer once here, at the first
                 // surrogate, instead of testing every chunk (ADR-0033).
                 if !*scanned {
                     *scanned = true;
-                    if super::has_stand_in(kind, src.len, src.data) {
+                    // SAFETY: `src` is the caller's validated buffer.
+                    if unsafe { super::has_stand_in(kind, src.len, src.data) } {
                         return Err(super::surrogate_error());
                     }
                 }

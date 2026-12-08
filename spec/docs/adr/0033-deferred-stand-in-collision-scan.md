@@ -44,14 +44,22 @@ can never be ambiguous.
 4. **The scan is a `#[target_feature(enable = "avx2")]` function.** Built
    without the attribute it still works, but the target-feature helper it
    calls cannot be inlined into it, so every 32-byte iteration becomes a
-   call: the scan then cost 24% of a call instead of 3.4% (measured, see
-   below). The attribute is what makes the helper fold into a straight
-   loop.
-5. **A test counter pins the deferral.** `has_stand_in` counts its calls
-   on a thread-local under `cfg(test)`, so a test asserts that a
+   call: on a surrogate-bearing haystack the scan then cost 24% of the
+   call in wall time instead of 4.1%, and 28.7% of its instructions
+   instead of 3.4% (measured, see below). The attribute is what makes the
+   helper fold into a straight loop.
+5. **Two tests pin the deferral, and two counters make it visible.**
+   `has_stand_in` counts its calls on a thread-local under `cfg(test)`, so
+   a test asserts — through the scalar encoder and through the real entry
+   point, i.e. the AVX2 kernel where the host has it — that a
    surrogate-free haystack scans zero times, a surrogate-bearing one
    scans exactly once however many surrogates it holds, and a colliding
-   one scans once and raises.
+   one scans once and raises. Under the `counters` feature the same fact
+   is `Counter::Scanned` (ADR-0028), so a Python test asserts it against
+   the release instrumentation too. Separately,
+   `tests/test_simd_target_features.py` requires the target feature on
+   every function in `src/utf8/simd.rs` except a four-entry allowlist, so
+   the attribute cannot be forgotten again.
 
 ## Measurements
 
@@ -70,8 +78,15 @@ Floors on D, same builds: sampling +0.26% [-0.00, +0.80], layout -0.32%
 |---|---|---|
 | A vs D, surrogate-free | **-9.80%** [-10.62, -9.41] | **-6.19%**, -6.43% in a second run |
 | D vs B, surrogate-free | +5.83% [+5.24, +6.14] (B slower) | **-0.08%**, +0.94% in a second run |
-| A vs D, one lone surrogate at the end | not published | +3.4% |
-| A vs D, one lone surrogate at the end | +4.1% | |
+| A vs D, one lone surrogate at the end | +4.1% | +3.4% |
+| D vs B, one lone surrogate at the end | +9.1% | +9.8% |
+
+The last two rows are the same two builds under the same workload (256 Ki
+characters, one lone surrogate at the end), measured with a timed loop and
+`perf stat` rather than with the paired driver: against `main`, which also
+checks, the deferred scan costs 4.1% of the call; against a build with no
+check at all it is the whole price of the scan, about 9%. Quote whichever
+the question is about, and say which.
 
 Reading:
 
@@ -91,10 +106,11 @@ Reading:
   ADR-0030/issue #10 describes, and it lands in D's favour. D is not
   slower than a build without the guard, which is what matters.
 - **A surrogate-bearing haystack pays one scan**: +3.4% instructions and
-  +4.1% wall on a 256 Ki-character string with one lone surrogate at the
-  end. Before the target-feature fix in decision 4 that was +28.7%
-  instructions and +24% wall, which is why the attribute is part of the
-  decision and not an implementation detail.
+  +4.1% wall against `main` (which checks every chunk), or +9.8% and
+  +9.1% against a build with no check at all, on a 256 Ki-character string
+  with one lone surrogate at the end. Before the target-feature fix in
+  decision 4 that was +28.7% instructions and +24% wall, which is why the
+  attribute is part of the decision and not an implementation detail.
 
 ## Alternatives rejected
 
@@ -109,6 +125,9 @@ Reading:
   keeps two code paths.
 - **A rarer stand-in block**: changes the mapping everywhere and does not
   remove the need for the scan.
+- **One validation for both aliasing characters** (if a second character
+  is ever mapped to a surrogate): `has_stand_in` gains a conjunct and the
+  two call sites follow; the predicate is the one place that widens.
 - **Scan without `#[target_feature]`**: measured, 24% instead of 3.4% for
   the surrogate-bearing case; the per-iteration call is not visible in the
   source.

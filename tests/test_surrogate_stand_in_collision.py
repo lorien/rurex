@@ -107,3 +107,22 @@ def test_opted_out_pattern_block_character_alone_matches(gap):
     text = build(BLOCK_LOW, gap, BLOCK_LOW, 1)
     assert rurex.findall(BLOCK_LOW, text) == stdre.findall(BLOCK_LOW, text)
     assert rurex.sub(BLOCK_LOW, "y", text) == stdre.sub(BLOCK_LOW, "y", text)
+
+
+def test_the_block_scan_is_counted_and_needs_a_surrogate(counted):
+    """ADR-0033: the collision check is one scan, run only with a surrogate."""
+    ucs4 = chr(0x1F600) + " " + "мир " * 400
+    assert counted(lambda: rurex.search(".", ucs4))["scanned"] == 0
+    with_surrogate = ucs4 + SURROGATE
+    assert counted(lambda: rurex.search(".", with_surrogate))["scanned"] == 1
+    # Several surrogates still scan once.
+    many = ucs4 + SURROGATE + "x" + SURROGATE
+    assert counted(lambda: rurex.search(".", many))["scanned"] == 1
+    # A collision scans once and raises.
+    collision = ucs4 + SURROGATE + BLOCK_LOW
+
+    def run():
+        with pytest.raises(UnicodeEncodeError):
+            rurex.search(".", collision)
+
+    assert counted(run)["scanned"] == 1

@@ -21,6 +21,19 @@
   the first chunk, surrogate 4096 units later, both orders), on top of
   the existing differential and 20k-case fuzz tests, which compare the
   AVX2 kernel against the scalar implementation.
+- `tests/test_simd_target_features.py`: every function in
+  `src/utf8/simd.rs` carries `#[target_feature(enable = "avx2")]` unless it
+  is on a four-entry allowlist (dispatcher, scalar encoder, feature
+  detection, the `const fn` table builder), with an exact attribute match,
+  a comment-tolerant attribute walk and a check that the allowlist still
+  matches the file. The rule is inverted on purpose: a helper can reach an
+  intrinsic through another helper, so no text search can decide whether
+  the attribute is needed. The file header and `dev.md` state the rule and
+  the measured consequence.
+- `Counter::Scanned` (ADR-0028, `testing.md`) makes the scan visible to
+  Python, and the guard also runs the scan-count assertions through the
+  real entry point (the AVX2 kernel where the host has it), not only the
+  scalar encoder.
 - ADR-0033 records the change with the measurements and the rejected
   alternatives; `architecture.md` states the rule, `index.md` catalogs
   the record, and the `[open]` measurement item in

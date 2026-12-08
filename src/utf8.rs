@@ -512,6 +512,8 @@ pub(crate) fn in_stand_in_block(cp: u32) -> bool {
 thread_local! {
     // Scans run on this thread, for the test that pins the deferral.
     // Thread local so the other tests' transcodes cannot be counted.
+    // `Counter::Scanned` carries the same fact to Python under the
+    // `counters` feature; this one works without that feature.
     pub(crate) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -522,10 +524,15 @@ thread_local! {
 /// surrogate, instead of testing every chunk (ADR-0033). `Ucs1` and
 /// `Ucs2` storage cannot hold a plane-15 code point, so they answer
 /// without reading anything.
-pub(crate) fn has_stand_in(kind: Kind, len: usize, data: *const u8) -> bool {
+/// # Safety
+///
+/// `data` must point to `len` readable code units of `kind`, inside a
+/// `str` whose storage the validated layout describes.
+pub(crate) unsafe fn has_stand_in(kind: Kind, len: usize, data: *const u8) -> bool {
     if !matches!(kind, Kind::Ucs4) {
         return false;
     }
+    crate::counters::add(crate::counters::Counter::Scanned, 1);
     #[cfg(test)]
     SCANS.with(|scans| scans.set(scans.get() + 1));
     #[cfg(target_arch = "x86_64")]
@@ -781,6 +788,8 @@ unsafe fn transcode_scalar(
                         None if substituting && (0xD800..0xE000).contains(&u) => {
                             if !scanned {
                                 scanned = true;
+                                // SAFETY: `data`/`len` are the caller's
+                                // validated UCS-4 units.
                                 if has_stand_in(Kind::Ucs4, len, data) {
                                     return Err(surrogate_error());
                                 }
@@ -880,6 +889,33 @@ mod tests {
         // A scan that finds the block character raises, still once.
         assert_eq!(scanned(&[0xD800, 0xF0000]), (1, false));
         assert_eq!(scanned(&[0xF0000, 0xD800]), (1, false));
+    }
+
+    /// The same facts through the real entry point, so the AVX2 chunk loop
+    /// is the code under test where the host has it. The scalar-only test
+    /// above cannot see a chunk loop that started scanning per chunk.
+    #[test]
+    fn the_avx2_kernel_scans_once_and_only_with_a_surrogate() {
+        let scans = || SCANS.with(|n| n.get());
+        let scanned = |cps: &[u32]| -> (usize, bool) {
+            let before = scans();
+            let mut mapped = false;
+            let _ = &mut mapped;
+            let p = cps.as_ptr() as *const u8;
+            let ok = unsafe { transcode(Kind::Ucs4, cps.len(), p, true) }.is_ok();
+            (scans() - before, ok)
+        };
+        // Longer than one 8-unit chunk, so the kernel loop runs.
+        let mut plain = vec![0x1F600u32; 64];
+        assert_eq!(scanned(&plain), (0, true));
+        plain[63] = 0xD800;
+        assert_eq!(scanned(&plain), (1, true));
+        plain[63] = 0xD800;
+        plain[0] = 0xF0000;
+        assert_eq!(scanned(&plain), (1, false));
+        plain[0] = 0xF0000;
+        plain[63] = 0x61;
+        assert_eq!(scanned(&plain), (0, true));
     }
 
     #[test]

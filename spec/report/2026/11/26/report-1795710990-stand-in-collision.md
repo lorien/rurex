@@ -47,7 +47,9 @@
   256 Ki-character cold UCS-4 call (6.99% of its instructions) and then
   removed from the hot loop by scanning the buffer once at the first
   surrogate, after which the build executes the same instructions as one
-  with the check stubbed out (-0.08%) and 6.2% fewer than `main`.
+  with the check stubbed out (-0.08%, +0.94% on a repeat; run-to-run
+  instruction noise for that workload is ~2%) and 6.2-6.4% fewer than
+  `main`.
 - [acted] The comment on `test_surrogates.py::test_stand_in_block_collision_raises`
   describes only the block-first order. The comment now states the
   rule: a lone surrogate plus a real block character, in either order.

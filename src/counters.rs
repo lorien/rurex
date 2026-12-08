@@ -29,6 +29,9 @@ pub(crate) enum Counter {
     Caches,
     /// Scans that ran with the GIL released.
     Detached,
+    /// Stand-in-block scans of a UCS-4 haystack (ADR-0033): zero for a
+    /// haystack without a lone surrogate, one when one is present.
+    Scanned,
 }
 
 #[cfg(feature = "counters")]
@@ -41,7 +44,7 @@ mod on {
     use super::Counter;
 
     thread_local! {
-        static COUNTS: Cell<[u64; 7]> = const { Cell::new([0; 7]) };
+        static COUNTS: Cell<[u64; 8]> = const { Cell::new([0; 8]) };
     }
 
     #[inline]
@@ -66,6 +69,7 @@ mod on {
         out.set_item("copied", all[Counter::Copied as usize])?;
         out.set_item("caches", all[Counter::Caches as usize])?;
         out.set_item("detached", all[Counter::Detached as usize])?;
+        out.set_item("scanned", all[Counter::Scanned as usize])?;
         Ok(out)
     }
 }
