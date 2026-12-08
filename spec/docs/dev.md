@@ -211,6 +211,13 @@ layout, so they are what separates "does less work" from "lands in a
 better place". It needs `perf` (Linux); the ratio is per call for a module
 that reports its call count, and per pass for the corpus runs.
 
+A new SIMD helper is confirmed the same way: build it and a build without
+it, and compare instruction counts on the benchmark host. A missing
+`#[target_feature(enable = "avx2")]` turns an inlined compare into a call
+per chunk — six times the cost, invisible in the source and in a wall
+clock that is already noisy (ADR-0033, and
+`tests/test_simd_target_features.py` for the mechanical half).
+
 A floor belongs to the host and the build recipe, not to a run, so it is
 measured once and recorded: `benchmarks/floors.py --record FILE` stores the
 `--layout-floor` rows of an `ab.py --json` payload in

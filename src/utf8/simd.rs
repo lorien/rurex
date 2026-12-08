@@ -39,6 +39,16 @@
 //! (pure extra arithmetic — the row load is not what gates the
 //! store), and per-half uniform fast paths (branch mispredicts).
 //!
+//! Every function here that touches an AVX2 intrinsic carries
+//! `#[target_feature(enable = "avx2")]`, plus `bmi2` where `pext`/`pdep`
+//! is used. That attribute is not decoration: LLVM will not inline a
+//! target-feature function into a caller without it, so a helper that
+//! lacks it becomes a *call* per chunk with the stack traffic that
+//! implies. The deferred stand-in scan (ADR-0033) lost six times its cost
+//! that way — 24% of a cold UCS-4 call instead of 4% — and nothing in the
+//! source showed it. `tests/test_simd_target_features.py` enforces the
+//! rule against this file.
+//!
 //! Why no surrogate-pair decoding: CPython picks the storage kind by
 //! the string's maximum code point (`PyUnicode_New`), so any string
 //! containing an astral character is UCS-4. A compact UCS-2 string
