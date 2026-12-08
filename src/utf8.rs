@@ -508,6 +508,37 @@ pub(crate) fn in_stand_in_block(cp: u32) -> bool {
     (SURROGATE_BASE..SURROGATE_BASE + 0x800).contains(&cp)
 }
 
+#[cfg(test)]
+thread_local! {
+    // Scans run on this thread, for the test that pins the deferral.
+    // Thread local so the other tests' transcodes cannot be counted.
+    pub(crate) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the haystack holds a real character from the stand-in block.
+///
+/// A block character is only ambiguous once a lone surrogate has been
+/// mapped to its stand-in, so the transcode asks this once, at the first
+/// surrogate, instead of testing every chunk (ADR-0033). `Ucs1` and
+/// `Ucs2` storage cannot hold a plane-15 code point, so they answer
+/// without reading anything.
+pub(crate) fn has_stand_in(kind: Kind, len: usize, data: *const u8) -> bool {
+    if !matches!(kind, Kind::Ucs4) {
+        return false;
+    }
+    #[cfg(test)]
+    SCANS.with(|scans| scans.set(scans.get() + 1));
+    #[cfg(target_arch = "x86_64")]
+    if simd::supported() {
+        // SAFETY: the caller passes `len` readable `u32` units of a
+        // validated UCS-4 string, and `supported()` checked AVX2.
+        return unsafe { simd::has_stand_in(len, data) };
+    }
+    // SAFETY: the caller passes `len` readable `u32` units.
+    let units = unsafe { slice::from_raw_parts(data as *const u32, len) };
+    units.iter().any(|&u| in_stand_in_block(u))
+}
+
 /// Append `slice` (UTF-8 cut at character boundaries) to `out`, turning
 /// each stand-in character back into the lone surrogate it stands for.
 ///
@@ -734,23 +765,26 @@ unsafe fn transcode_scalar(
             }
             Kind::Ucs4 => {
                 // UCS-4 storage can hold a real character from the
-                // stand-in block, which a mapped surrogate cannot be
-                // told from. A block character after a mapped surrogate
-                // raises; one before any surrogate turns substitution
-                // off, so the next surrogate raises.
+                // stand-in block, which a mapped surrogate cannot be told
+                // from. A haystack holding both raises, in either order;
+                // rather than test every unit for the block character,
+                // the whole buffer is scanned once, when the first
+                // surrogate is about to be mapped (ADR-0033). A
+                // surrogate-free haystack therefore pays nothing.
                 let units = slice::from_raw_parts(data as *const u32, len);
                 let mut out = String::with_capacity(len);
-                let mut substituting = stand_in;
+                let substituting = stand_in;
+                let mut scanned = false;
                 for &u in units {
-                    if substituting && in_stand_in_block(u) {
-                        if *mapped {
-                            return Err(surrogate_error());
-                        }
-                        substituting = false;
-                    }
                     let c = match char::from_u32(u) {
                         Some(c) => c,
                         None if substituting && (0xD800..0xE000).contains(&u) => {
+                            if !scanned {
+                                scanned = true;
+                                if has_stand_in(Kind::Ucs4, len, data) {
+                                    return Err(surrogate_error());
+                                }
+                            }
                             *mapped = true;
                             char::from_u32(surrogate_stand_in(u)).expect("stand-in is valid")
                         }
@@ -793,6 +827,59 @@ mod tests {
             .eval(&code, None, None)
             .expect("chr() of valid code points");
         obj.cast_into::<PyString>().expect("join of chr is str")
+    }
+
+    /// The stand-in-block scan runs at most once per transcode, and never
+    /// on a haystack without a lone surrogate: that is the whole point of
+    /// deferring it to the first surrogate (ADR-0033).
+    /// The deferred scan covers the whole buffer, not the prefix walked so
+    /// far: a block character in the first chunk and a surrogate many
+    /// chunks later must still raise, in either order (ADR-0033).
+    #[test]
+    fn stand_in_collision_is_found_across_many_chunks() {
+        let len = 4096;
+        for (first, later) in [(0xF0000, 0xD800), (0xD800, 0xF0000)] {
+            let mut cps = vec![b'a' as u32; len];
+            cps[0] = first;
+            cps[len - 1] = later;
+            assert_eq!(
+                stand_in_verdicts(&cps, true),
+                [None, None],
+                "a collision must raise ({first:#x} then {later:#x})"
+            );
+        }
+        // A block character alone turns nothing off and maps nothing.
+        let mut cps = vec![b'a' as u32; len];
+        cps[len - 1] = 0xF0000;
+        assert_eq!(stand_in_verdicts(&cps, true), [Some(false), Some(false)]);
+        // A surrogate alone on the same long haystack still maps.
+        cps[len - 1] = 0xD800;
+        assert_eq!(stand_in_verdicts(&cps, true), [Some(true), Some(true)]);
+    }
+
+    #[test]
+    fn the_block_scan_runs_once_and_only_with_a_surrogate() {
+        let scans = || SCANS.with(|n| n.get());
+        let scanned = |cps: &[u32]| -> (usize, bool) {
+            let before = scans();
+            let mut out = Vec::new();
+            let mut mapped = false;
+            let p = cps.as_ptr() as *const u8;
+            let ok =
+                unsafe { transcode_scalar(Kind::Ucs4, cps.len(), p, true, &mut mapped, &mut out) }
+                    .is_ok();
+            (scans() - before, ok)
+        };
+        // No surrogate: nothing to prove, nothing scanned.
+        assert_eq!(scanned(&[0x61, 0xF0000, 0x62]), (0, true));
+        assert_eq!(scanned(&[0x61, 0x62, 0x63]), (0, true));
+        assert_eq!(scanned(&[0xF0000, 0xF07FF]), (0, true));
+        // A surrogate: one scan, then every later surrogate is free.
+        assert_eq!(scanned(&[0x61, 0xD800, 0x62, 0xD800, 0x63]), (1, true));
+        assert_eq!(scanned(&[0xD800]), (1, true));
+        // A scan that finds the block character raises, still once.
+        assert_eq!(scanned(&[0xD800, 0xF0000]), (1, false));
+        assert_eq!(scanned(&[0xF0000, 0xD800]), (1, false));
     }
 
     #[test]

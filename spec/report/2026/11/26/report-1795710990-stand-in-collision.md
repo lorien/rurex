@@ -38,14 +38,16 @@
   host (arm64, no x86_64 std). CI (`ubuntu-latest`, x86_64) does the
   first build and runs the AVX2-vs-scalar tests. Check that job before
   you release. CI run 46404950338 built and tested it on x86_64.
-- [open] Measure the cost of the AVX2 per-chunk block check
+- [acted] Measure the cost of the AVX2 per-chunk block check
   (`has_stand_in_block` in `src/utf8/simd.rs`) on an x86_64 host with
   AVX2. Measured on the benchmark host `regexus`: 2.6% of the cold
   UCS-4 transcode at 200k characters (95% CI [2.1, 3.9]) and 3.8% at
   50k, from a back-to-back comparison against a build of the same source
-  with the check stubbed out. What remains is the optimisation: the
-  deferred scan of the buffer at the first mapped surrogate, and folding
-  the two compares into one movemask, are written up in issue #2.
+  with the check stubbed out. Done in ADR-0033: remeasured at 5.25% of a
+  256 Ki-character cold UCS-4 call (6.99% of its instructions) and then
+  removed from the hot loop by scanning the buffer once at the first
+  surrogate, after which the build executes the same instructions as one
+  with the check stubbed out (-0.08%) and 6.2% fewer than `main`.
 - [acted] The comment on `test_surrogates.py::test_stand_in_block_collision_raises`
   describes only the block-first order. The comment now states the
   rule: a lone surrogate plus a real block character, in either order.

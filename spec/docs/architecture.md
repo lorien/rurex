@@ -248,6 +248,13 @@ UTF-8, so a `str` haystack must be viewed as UTF-8, in three ways
    run during the encode; shorter sources stay GIL-held because the
    handoff would cost more than the encode (ADR-0014).
 
+   A lone surrogate is mapped to the private-use stand-in block while
+   the engine reads the text (ADR-0023). A real block character would be
+   indistinguishable from a mapped one, so a haystack holding both
+   raises; that is proven by one scan of the UCS-4 buffer, run when the
+   first surrogate is about to be mapped, so a haystack without a
+   surrogate pays nothing for the check (ADR-0033).
+
 Five paths do make CPython fill that cache, because they take the
 haystack through `extract::<&str>`, which calls `PyUnicode_AsUTF8`: the
 per-step fetch of `FindIter` and of `SreScanner`, the legacy

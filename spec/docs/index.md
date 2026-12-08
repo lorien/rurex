@@ -124,6 +124,10 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   a `counters` Cargo feature exposes `rurex._counters()`; the cost tests
   assert work counts instead of wall-clock ratios, and CI makes a missing
   counter a failure.
+- [adr/0033-deferred-stand-in-collision-scan.md](adr/0033-deferred-stand-in-collision-scan.md) —
+  the check that a UCS-4 haystack holds both a lone surrogate and a real
+  stand-in-block character runs as one scan at the first surrogate, not
+  per chunk, so a surrogate-free haystack pays nothing for it.
 - [adr/0029-ab-result-checksums-and-workload-shapes.md](adr/0029-ab-result-checksums-and-workload-shapes.md) —
   every A/B point may report a result checksum, and the driver aborts
   when the two sides disagree; workload modules are one per measurement

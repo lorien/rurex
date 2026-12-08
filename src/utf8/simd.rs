@@ -137,6 +137,8 @@ unsafe fn transcode_avx2(
     // and a block character after a mapped surrogate raises. The state is
     // threaded through the chunk loop.
     let mut stand_in = stand_in;
+    // Whether the one-off stand-in-block scan has run (ADR-0033).
+    let mut scanned = false;
     let outptr = unsafe { out.as_mut_ptr().add(out.len()) };
     let mut i = 0usize;
 
@@ -166,10 +168,10 @@ unsafe fn transcode_avx2(
                     unsafe {
                         scalar_into(
                             kind,
-                            data,
+                            Src { data, len },
                             i,
                             i + 8,
-                            (&mut stand_in, mapped),
+                            (&mut stand_in, mapped, &mut scanned),
                             outptr,
                             &mut written,
                         )?
@@ -187,26 +189,19 @@ unsafe fn transcode_avx2(
                     unsafe {
                         scalar_into(
                             kind,
-                            data,
+                            Src { data, len },
                             i,
                             i + 8,
-                            (&mut stand_in, mapped),
+                            (&mut stand_in, mapped, &mut scanned),
                             outptr,
                             &mut written,
                         )?
                     };
                 } else {
-                    // `stand_in` is on until the first block character
-                    // (or from the start, when the pattern opts out).
-                    // A block character in a surrogate-free chunk raises
-                    // if a surrogate was already mapped; otherwise it
-                    // turns mapping off for the rest of the string.
-                    if stand_in && unsafe { has_stand_in_block(v) } {
-                        if *mapped {
-                            return Err(super::surrogate_error());
-                        }
-                        stand_in = false;
-                    }
+                    // No stand-in-block test here: a block character only
+                    // becomes ambiguous once a surrogate is mapped, and
+                    // `scalar_into` scans the whole buffer at that moment
+                    // (ADR-0033). A surrogate-free haystack pays nothing.
                     unsafe { chunk(v, outptr, &mut written) };
                 }
                 i += 8;
@@ -218,10 +213,10 @@ unsafe fn transcode_avx2(
         unsafe {
             scalar_into(
                 kind,
-                data,
+                Src { data, len },
                 i,
                 len,
-                (&mut stand_in, mapped),
+                (&mut stand_in, mapped, &mut scanned),
                 outptr,
                 &mut written,
             )?
@@ -266,6 +261,33 @@ unsafe fn has_stand_in_block(v: __m256i) -> bool {
     _mm256_movemask_epi8(hit) != 0
 }
 
+/// Whether any of `len` UCS-4 units is a real character from the
+/// stand-in block. Called once per surrogate-bearing haystack, never on
+/// the chunk loop (ADR-0033).
+///
+/// # Safety
+///
+/// `data` must point to `len` readable `u32` units, and the CPU must
+/// support AVX2.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn has_stand_in(len: usize, data: *const u8) -> bool {
+    let mut i = 0usize;
+    while i + 8 <= len {
+        let v = unsafe { _mm256_loadu_si256(data.add(i * 4) as *const __m256i) };
+        if unsafe { has_stand_in_block(v) } {
+            return true;
+        }
+        i += 8;
+    }
+    while i < len {
+        if super::in_stand_in_block(unsafe { *(data.add(i * 4) as *const u32) }) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Any UCS-4 lane above U+10FFFF? Signed compare is exact: bad
 /// lanes are diverted before staging, and the threshold is far below
 /// 0x80000000.
@@ -275,40 +297,49 @@ unsafe fn has_overlong(v: __m256i) -> bool {
     _mm256_movemask_epi8(_mm256_cmpgt_epi32(v, T_10FFFF)) != 0
 }
 
+/// The buffer being transcoded: what a chunk reads and what the one-off
+/// stand-in scan walks.
+#[derive(Clone, Copy)]
+struct Src {
+    data: *const u8,
+    len: usize,
+}
+
 /// Encode units `from..to` one at a time (error lanes and tails),
 /// appending at `out + *written`. Raises `UnicodeEncodeError` at the
 /// first surrogate / out-of-range unit, like `PyUnicode_AsUTF8AndSize`.
 unsafe fn scalar_into(
     kind: Kind,
-    data: *const u8,
+    src: Src,
     from: usize,
     to: usize,
-    flags: (&mut bool, &mut bool),
+    flags: (&mut bool, &mut bool, &mut bool),
     out: *mut u8,
     written: &mut usize,
 ) -> PyResult<()> {
-    let (stand_in, mapped) = flags;
+    let (stand_in, mapped, scanned) = flags;
     let mut buf = [0u8; 4];
     for k in from..to {
         let cp = unsafe {
             match kind {
-                Kind::Ucs1 => *data.add(k) as u32,
-                Kind::Ucs2 => *(data.add(k * 2) as *const u16) as u32,
-                Kind::Ucs4 => *(data.add(k * 4) as *const u32),
+                Kind::Ucs1 => *src.data.add(k) as u32,
+                Kind::Ucs2 => *(src.data.add(k * 2) as *const u16) as u32,
+                Kind::Ucs4 => *(src.data.add(k * 4) as *const u32),
             }
         };
-        if matches!(kind, Kind::Ucs4) && *stand_in && super::in_stand_in_block(cp) {
-            // A real character from the stand-in block cannot be told
-            // from a mapped surrogate: raise if one was mapped, else
-            // stop mapping so a later surrogate raises.
-            if *mapped {
-                return Err(super::surrogate_error());
-            }
-            *stand_in = false;
-        }
         let c = match char::from_u32(cp) {
             Some(c) => c,
             None if *stand_in && (0xD800..0xE000).contains(&cp) => {
+                // A real character from the stand-in block cannot be told
+                // from a mapped surrogate, so a haystack holding both
+                // raises. Scan the whole buffer once here, at the first
+                // surrogate, instead of testing every chunk (ADR-0033).
+                if !*scanned {
+                    *scanned = true;
+                    if super::has_stand_in(kind, src.len, src.data) {
+                        return Err(super::surrogate_error());
+                    }
+                }
                 *mapped = true;
                 char::from_u32(super::surrogate_stand_in(cp)).expect("stand-in is valid")
             }
