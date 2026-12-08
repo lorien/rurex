@@ -215,8 +215,16 @@ A new SIMD helper is confirmed the same way: build it and a build without
 it, and compare instruction counts on the benchmark host. A missing
 `#[target_feature(enable = "avx2")]` turns an inlined compare into a call
 per chunk — six times the cost, invisible in the source and in a wall
-clock that is already noisy (ADR-0033, and
-`tests/test_simd_target_features.py` for the mechanical half).
+clock that is already noisy (ADR-0033).
+
+The mechanical half is a source test, and its rule is an allowlist, not a
+token search: every function in `src/utf8/simd.rs` carries the attribute
+unless it is on `ALLOWED`, because a helper can reach an intrinsic through
+another helper and no text search can tell whether the attribute is
+needed. `bmi2` works the same way one level down: reaching `pext`/`pdep`
+directly or through a helper requires it. An allowlisted function may not
+use an intrinsic itself, and the allowlist has to keep matching the file
+(`tests/test_simd_target_features.py`).
 
 A floor belongs to the host and the build recipe, not to a run, so it is
 measured once and recorded: `benchmarks/floors.py --record FILE` stores the

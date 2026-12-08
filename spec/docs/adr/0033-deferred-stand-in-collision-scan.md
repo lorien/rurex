@@ -79,14 +79,16 @@ Floors on D, same builds: sampling +0.26% [-0.00, +0.80], layout -0.32%
 | A vs D, surrogate-free | **-9.80%** [-10.62, -9.41] | **-6.19%**, -6.43% in a second run |
 | D vs B, surrogate-free | +5.83% [+5.24, +6.14] (B slower) | **-0.08%**, +0.94% in a second run |
 | A vs D, one lone surrogate at the end | +4.1% | +3.4% |
-| D vs B, one lone surrogate at the end | +9.1% | +9.8% |
+| B vs D, one lone surrogate at the end | +9.1% | +9.8% |
 
-The last two rows are the same two builds under the same workload (256 Ki
-characters, one lone surrogate at the end), measured with a timed loop and
-`perf stat` rather than with the paired driver: against `main`, which also
-checks, the deferred scan costs 4.1% of the call; against a build with no
-check at all it is the whole price of the scan, about 9%. Quote whichever
-the question is about, and say which.
+`X vs Y` means Y measured against X, so a positive number is Y slower; a
+positive instruction count is Y executing more. The last two rows are the
+same two builds under the same workload (256 Ki characters, one lone
+surrogate at the end), measured with a timed loop and `perf stat` rather
+than with the paired driver: against `main`, which also checks, the
+deferred scan costs 4.1% of the call; against a build with no check at all
+it is the whole price of the scan, about 9%. Quote whichever the question
+is about, and say which.
 
 Reading:
 
@@ -128,6 +130,7 @@ Reading:
 - **One validation for both aliasing characters** (if a second character
   is ever mapped to a surrogate): `has_stand_in` gains a conjunct and the
   two call sites follow; the predicate is the one place that widens.
-- **Scan without `#[target_feature]`**: measured, 24% instead of 3.4% for
-  the surrogate-bearing case; the per-iteration call is not visible in the
+- **Scan without `#[target_feature]`**: measured, 24% of the call instead
+  of 4.1% (28.7% of the instructions instead of 3.4%) for the
+  surrogate-bearing case; the per-iteration call is not visible in the
   source.

@@ -112,7 +112,11 @@ def test_opted_out_pattern_block_character_alone_matches(gap):
 def test_the_block_scan_is_counted_and_needs_a_surrogate(counted):
     """ADR-0033: the collision check is one scan, run only with a surrogate."""
     ucs4 = chr(0x1F600) + " " + "мир " * 400
-    assert counted(lambda: rurex.search(".", ucs4))["scanned"] == 0
+    work = counted(lambda: rurex.search(".", ucs4))
+    # `scanned == 0` only means something if the string was transcoded:
+    # a warm UTF-8 cache would borrow and never reach the scan.
+    assert work["transcoded"] > 0
+    assert work["scanned"] == 0
     with_surrogate = ucs4 + SURROGATE
     assert counted(lambda: rurex.search(".", with_surrogate))["scanned"] == 1
     # Several surrogates still scan once.

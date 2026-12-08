@@ -39,15 +39,17 @@
 //! (pure extra arithmetic — the row load is not what gates the
 //! store), and per-half uniform fast paths (branch mispredicts).
 //!
-//! Every function here that touches an AVX2 intrinsic carries
-//! `#[target_feature(enable = "avx2")]`, plus `bmi2` where `pext`/`pdep`
-//! is used. That attribute is not decoration: LLVM will not inline a
-//! target-feature function into a caller without it, so a helper that
-//! lacks it becomes a *call* per chunk with the stack traffic that
-//! implies. The deferred stand-in scan (ADR-0033) lost six times its cost
-//! that way — 24% of a cold UCS-4 call instead of 4% — and nothing in the
-//! source showed it. `tests/test_simd_target_features.py` enforces the
-//! rule against this file.
+//! Every function here carries `#[target_feature(enable = "avx2")]`,
+//! plus `bmi2` where `pext`/`pdep` is reached directly or through a
+//! helper, except the ones that genuinely run without them: `transcode`
+//! (the dispatcher), `scalar_into` (the scalar encoder), `supported`, and
+//! the compile-time table builder. That attribute is not decoration: LLVM
+//! will not inline a target-feature function into a caller without it, so
+//! a helper that lacks it becomes a *call* per chunk with the stack
+//! traffic that implies. The deferred stand-in scan (ADR-0033) lost six
+//! times its cost that way — 24% of a cold UCS-4 call instead of 4.1% —
+//! and nothing in the source showed it. `tests/test_simd_target_features.py`
+//! enforces the rule, allowlist and all.
 //!
 //! Why no surrogate-pair decoding: CPython picks the storage kind by
 //! the string's maximum code point (`PyUnicode_New`), so any string
@@ -694,9 +696,10 @@ mod tests {
 
     /// Stand-in mapping on: a lone surrogate and a real block character
     /// raise together wherever they fall (inside one chunk, in different
-    /// chunks, in the tail), and either alone transcodes normally. The
-    /// block character in an earlier chunk than the surrogate is the case
-    /// the per-chunk range check exists for.
+    /// chunks, in the tail), and either alone transcodes normally. A block
+    /// character in an earlier chunk than the surrogate is the case the
+    /// one-off whole-buffer scan covers (ADR-0033): the scan runs at the
+    /// first surrogate, so nothing earlier has to be remembered.
     #[test]
     fn stand_in_collision_matches_scalar() {
         if !supported() {

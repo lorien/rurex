@@ -896,26 +896,28 @@ mod tests {
     /// above cannot see a chunk loop that started scanning per chunk.
     #[test]
     fn the_avx2_kernel_scans_once_and_only_with_a_surrogate() {
+        // `transcode` falls back to the scalar encoder without AVX2, so
+        // this would silently test the path above instead.
+        if !simd::supported() {
+            return;
+        }
         let scans = || SCANS.with(|n| n.get());
         let scanned = |cps: &[u32]| -> (usize, bool) {
             let before = scans();
-            let mut mapped = false;
-            let _ = &mut mapped;
             let p = cps.as_ptr() as *const u8;
             let ok = unsafe { transcode(Kind::Ucs4, cps.len(), p, true) }.is_ok();
             (scans() - before, ok)
         };
         // Longer than one 8-unit chunk, so the kernel loop runs.
-        let mut plain = vec![0x1F600u32; 64];
-        assert_eq!(scanned(&plain), (0, true));
-        plain[63] = 0xD800;
-        assert_eq!(scanned(&plain), (1, true));
-        plain[63] = 0xD800;
-        plain[0] = 0xF0000;
-        assert_eq!(scanned(&plain), (1, false));
-        plain[0] = 0xF0000;
-        plain[63] = 0x61;
-        assert_eq!(scanned(&plain), (0, true));
+        let mut cps = vec![0x1F600u32; 64];
+        assert_eq!(scanned(&cps), (0, true));
+        cps[63] = 0xD800;
+        assert_eq!(scanned(&cps), (1, true));
+        cps[0] = 0xF0000;
+        assert_eq!(scanned(&cps), (1, false));
+        cps[0] = 0x61;
+        cps[63] = 0x61;
+        assert_eq!(scanned(&cps), (0, true));
     }
 
     #[test]

@@ -12,8 +12,8 @@
 - `has_stand_in` is a `#[target_feature(enable = "avx2")]` function.
   Without the attribute the target-feature helper it calls cannot inline
   and every 32-byte iteration becomes a call: the scan cost 24% of a call
-  instead of 3.4%, which the measurement caught and the source did not
-  show.
+  instead of 4.1% (28.7% of its instructions instead of 3.4%), which the
+  measurement caught and the source did not show.
 - Tests: `the_block_scan_runs_once_and_only_with_a_surrogate` (a
   thread-local scan counter under `cfg(test)`: zero scans without a
   surrogate, exactly one with many) and
@@ -30,6 +30,9 @@
   intrinsic through another helper, so no text search can decide whether
   the attribute is needed. The file header and `dev.md` state the rule and
   the measured consequence.
+- Re-measured after the review pass, so the numbers in the ADR and here
+  are not stale: `main` vs this -9.98% wall [-10.85, -9.14] and -6.02%
+  instructions; this vs the no-guard stub +0.25% instructions.
 - `Counter::Scanned` (ADR-0028, `testing.md`) makes the scan visible to
   Python, and the guard also runs the scan-count assertions through the
   real entry point (the AVX2 kernel where the host has it), not only the
