@@ -81,9 +81,13 @@ Floors on D, same builds: sampling +0.26% [-0.00, +0.80], layout -0.32%
 | A vs D, one lone surrogate at the end | +4.1% | +3.4% |
 | B vs D, one lone surrogate at the end | +9.1% | +9.8% |
 
+Re-measured after the review pass, same direction and magnitude: A vs D
+-9.98% wall [-10.85, -9.14] and -6.02% instructions; D vs B +5.61% wall
+and +0.25% instructions.
+
 `X vs Y` means Y measured against X, so a positive number is Y slower; a
-positive instruction count is Y executing more. The last two rows are the
-same two builds under the same workload (256 Ki characters, one lone
+positive instruction count is Y executing more. The last two rows are D
+against two baselines under the same workload (256 Ki characters, one lone
 surrogate at the end), measured with a timed loop and `perf stat` rather
 than with the paired driver: against `main`, which also checks, the
 deferred scan costs 4.1% of the call; against a build with no check at all
@@ -96,7 +100,7 @@ Reading:
   out, D executes the same instructions (-0.08%, and +0.94% on a repeat —
   the run-to-run instruction noise for this workload is ~2%). That is the
   acceptance criterion, stated in work rather than in wall time.
-- **Against `main`** the change is 6.2-6.4% fewer instructions and ~9.8%
+- **Against `main`** the change is 6.0-6.4% fewer instructions and ~9.8%
   faster wall. The wall gain is larger than the instruction gain because
   the old loop also carried the mapping state through every iteration;
   `perf stat` on a simpler loop over the same buffer shows D at 578.5M

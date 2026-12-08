@@ -30,9 +30,6 @@
   intrinsic through another helper, so no text search can decide whether
   the attribute is needed. The file header and `dev.md` state the rule and
   the measured consequence.
-- Re-measured after the review pass, so the numbers in the ADR and here
-  are not stale: `main` vs this -9.98% wall [-10.85, -9.14] and -6.02%
-  instructions; this vs the no-guard stub +0.25% instructions.
 - `Counter::Scanned` (ADR-0028, `testing.md`) makes the scan visible to
   Python, and the guard also runs the scan-count assertions through the
   real entry point (the AVX2 kernel where the host has it), not only the
@@ -52,7 +49,12 @@ Benchmark host, `benchmarks/synthetic.py --forms cold-ucs4`,
 | this change vs a no-guard stub | +5.83% [+5.24, +6.14] (stub slower) | -0.08% / +0.94% |
 | `main` vs this change, one lone surrogate | +4.1% (this change slower) | +3.4% |
 
-Floors on this row: sampling +0.26%, layout -0.32%.
+Floors on this row: sampling +0.26%, layout -0.32%. `X vs Y` means Y
+measured against X, so a positive number is Y slower and a positive
+instruction count is Y executing more. Re-measured after the review pass,
+same direction and magnitude: `main` vs this change -9.98% wall
+[-10.85, -9.14] and -6.02% instructions; this change vs the no-guard stub
++0.25% instructions (the stub still does no less work, and no more).
 
 ### Spec/ADR amendments
 
