@@ -441,6 +441,8 @@ def run_driver(monkeypatch, tmp_path, point_checks, extra_argv=(), point=None):
         return data
 
     monkeypatch.setattr(ab, "run_point", fake_run_point)
+    # `main()` still preflights the host for `perf`; this test feeds counts.
+    monkeypatch.setattr(ab, "perf_required", lambda: None)
     out = tmp_path / "ab.json"
     monkeypatch.setattr(sys, "argv", [
         "ab.py", "--bench", "synthetic", "--forms", "literal-str",
