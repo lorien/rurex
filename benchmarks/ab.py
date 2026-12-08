@@ -54,6 +54,7 @@ import hashlib
 import json
 import os
 import pathlib
+import platform
 import random
 import shutil
 import statistics
@@ -62,6 +63,7 @@ import sys
 import tempfile
 
 import corelock
+import floors
 
 HERE = pathlib.Path(__file__).parent
 SCRIPTS = {
@@ -241,6 +243,80 @@ def bootstrap_ci(samples, rounds=2000, seed=1234):
     return meds[int(0.025 * rounds)], meds[int(0.975 * rounds)]
 
 
+def floor_host():
+    return platform.node()
+
+
+def attach_floors(results, floor_rows, args, host):
+    """Put a layout floor on every row, and say when a delta is inside it.
+
+    A floor measured in this run wins over a stored one: it is the same
+    build recipe as the candidate. A stored floor comes from
+    `floors.json` (`--record` a run that measured one), which is what lets
+    an ordinary A/B interpret a small delta without paying for a second
+    build. The magnitude of the floor is the fence; the sign is only
+    provenance.
+    """
+    measured = {}
+    for row in floor_rows or ():
+        measured[(row["threads"], row["input"])] = row["ratio_median"] * 100
+    stored_records = floors.load(args.floors or None)
+    notes = []
+    unbounded = []
+    for row in results:
+        key = (row["threads"], row["input"])
+        if key in measured:
+            value = measured[key]
+            source = "measured in this run"
+            date = ""
+        else:
+            record = floors.lookup(stored_records, host, args.bench,
+                                   row["input"], row["threads"])
+            if record is None:
+                row["layout_floor_pct"] = None
+                row["layout_floor_source"] = None
+                unbounded.append(row)
+                continue
+            value = record["floor_pct"]
+            source = f"stored for {record['host']}/{record['bench']}"
+            date = f", {record['measured']}" if record.get("measured") else ""
+        row["layout_floor_pct"] = value
+        row["layout_floor_source"] = ("measured" if key in measured
+                                     else "stored")
+        row["inside_layout_floor"] = (
+            abs(row["ratio_median"] * 100) <= abs(value)
+        )
+        if row["inside_layout_floor"]:
+            notes.append(
+                f"note: {row['input']} threads={row['threads']} "
+                f"candidate={row['ratio_median'] * 100:+.2f}% is inside the "
+                f"{abs(value):.2f}% layout floor ({source}{date})"
+            )
+            if not args.instructions:
+                notes.append(
+                    "warning: no instruction check on that row; re-run with "
+                    "--instructions to see whether the work changed at all"
+                )
+    for line in notes:
+        print(line, flush=True)
+    if unbounded:
+        names = ", ".join(f"{row['input']}/{row['threads']}t"
+                          for row in unbounded)
+        if args.require_floor:
+            raise SystemExit(
+                f"no layout floor for {names}: measure one with "
+                f"`--bench {args.bench} --layout-floor DIR`, or record a past "
+                f"run with `benchmarks/floors.py --record FILE`"
+            )
+        print(
+            "no layout floor for "
+            f"{names}: this run cannot separate a small delta from build "
+            "layout (issue #10)",
+            flush=True,
+        )
+    return results
+
+
 def run_matrix(args, rng, forms, candidate, floor=None):
     """One paired matrix: `args.baseline` against `candidate`.
 
@@ -389,6 +465,12 @@ def main():
                          "a layout-noise floor")
     ap.add_argument("--instructions", action="store_true",
                     help="count instructions per point with `perf stat`")
+    ap.add_argument("--floors", default="",
+                    help="stored layout floors to read (default: "
+                         "benchmarks/floors.json)")
+    ap.add_argument("--require-floor", action="store_true",
+                    help="fail unless every row has a layout floor, measured "
+                         "or stored")
     ap.add_argument("--iterations", type=int, default=50,
                     help="fixed timed-round iterations under --instructions "
                          "(the calibrated count differs per build)")
@@ -426,6 +508,8 @@ def main():
             args, rng, forms, args.layout_floor, floor="layout"
         )
 
+    attach_floors(results, floor_results, args, floor_host())
+
     payload = {
         "bench": args.bench,
         "python": args.python,
@@ -433,6 +517,11 @@ def main():
         "candidate": args.candidate,
         "aa": args.aa,
         "layout_floor": args.layout_floor or None,
+        "bounded": bool(results) and all(
+            row["layout_floor_pct"] is not None for row in results
+        ),
+        "floors_path": str(args.floors or floors.PATH),
+        "floors_host": floor_host(),
         "instructions": args.instructions,
         "forms": forms,
         # The children inherit these variables, so record what they saw;

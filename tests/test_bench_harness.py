@@ -520,3 +520,132 @@ def test_the_driver_refuses_instructions_without_perf(monkeypatch, capsys):
                         lambda: "--instructions needs `perf` on PATH")
     err = refused(monkeypatch, capsys, ["--instructions"])
     assert "--instructions needs `perf`" in err
+
+
+# --- stored layout floors (issue #10) ---------------------------------
+
+def write_floors(path, records):
+    import json as _json
+
+    path.write_text(_json.dumps({"records": records}))
+
+
+def test_a_stored_floor_is_matched_by_host_bench_form_and_threads():
+    import floors
+
+    records = [
+        {"host": "h", "bench": "synthetic", "form": "grp", "threads": 1,
+         "floor_pct": -4.6, "measured": "2026-12-08"},
+        {"host": "h", "bench": "synthetic", "form": "grp", "threads": 4,
+         "floor_pct": -8.0, "measured": "2026-12-08"},
+        {"host": "other", "bench": "synthetic", "form": "grp", "threads": 1,
+         "floor_pct": -1.0, "measured": "2026-12-08"},
+    ]
+    assert floors.lookup(records, "h", "synthetic", "grp", 4)["floor_pct"] == -8.0
+    assert floors.lookup(records, "h", "synthetic", "grp", 2) is None
+    assert floors.lookup(records, "nope", "synthetic", "grp", 1) is None
+
+
+def test_a_floor_row_without_threads_covers_every_thread_count(tmp_path):
+    import floors
+
+    records = [{"host": "h", "bench": "b", "form": "f", "floor_pct": 2.0}]
+    assert floors.lookup(records, "h", "b", "f", 8)["floor_pct"] == 2.0
+
+
+def test_a_floor_run_is_recorded_and_replaces_an_older_record():
+    import floors
+
+    def payload(ratio):
+        return {
+            "bench": "synthetic",
+            "layout_floor": "sides/shuffled",
+            "layout_floor_results": [
+                {"input": "grp", "threads": 1, "ratio_median": ratio,
+                 "baseline": [1, 2, 3, 4], "candidate": [1, 2, 3, 4]},
+            ],
+        }
+
+    new = floors.from_payload(payload(-0.046), host="h")
+    assert new[0]["floor_pct"] == pytest.approx(-4.6)
+    assert new[0]["threads"] == 1 and new[0]["samples"] == 4
+    records = floors.merge([], new)
+    again = floors.merge(records, floors.from_payload(payload(-0.02), host="h"))
+    assert len(again) == 1 and again[0]["floor_pct"] == pytest.approx(-2.0)
+
+
+def test_a_payload_without_floor_rows_records_nothing():
+    import floors
+
+    assert floors.from_payload({"bench": "synthetic"}, host="h") == []
+
+
+def test_an_unbounded_run_says_so_and_a_bounded_one_does_not(
+        monkeypatch, tmp_path, capsys):
+    floors_path = tmp_path / "floors.json"
+    write_floors(floors_path, [])
+    agree = {"kind": "str", "chars": 4, "sha1": "cafe"}
+    payload = run_driver(monkeypatch, tmp_path,
+                         lambda directory: dict(agree),
+                         extra_argv=("--floors", str(floors_path)))
+    out = capsys.readouterr().out
+    assert payload["bounded"] is False
+    assert payload["results"][0]["layout_floor_pct"] is None
+    assert "no layout floor for literal-str/1t" in out
+
+    write_floors(floors_path, [{"host": ab_host(), "bench": "synthetic",
+                                "form": "literal-str", "threads": 1,
+                                "floor_pct": -4.65, "measured": "2026-12-08"}])
+    payload = run_driver(monkeypatch, tmp_path,
+                         lambda directory: dict(agree),
+                         extra_argv=("--floors", str(floors_path)))
+    out = capsys.readouterr().out
+    assert payload["bounded"] is True
+    row = payload["results"][0]
+    assert row["layout_floor_pct"] == -4.65
+    assert row["layout_floor_source"] == "stored"
+    # The A/A stub gives a 10% speedup, which is not inside the floor.
+    assert row["inside_layout_floor"] is False
+    assert "no layout floor" not in out
+
+
+def test_a_delta_inside_the_stored_floor_is_called_out(monkeypatch, tmp_path, capsys):
+    import ab
+
+    floors_path = tmp_path / "floors.json"
+    write_floors(floors_path, [{"host": ab_host(), "bench": "synthetic",
+                                "form": "literal-str", "threads": 1,
+                                "floor_pct": -4.65, "measured": "2026-12-08"}])
+    monkeypatch.setattr(ab, "run_point", lambda *a, **k: {
+        "wall_s": 1.0, "check": {"kind": "str"}})
+    monkeypatch.setattr(sys, "argv", [
+        "ab.py", "--bench", "synthetic", "--forms", "literal-str",
+        "--threads", "1", "--samples", "1", "--baseline", "a",
+        "--candidate", "a", "--floors", str(floors_path),
+    ])
+    ab.main()
+    out = capsys.readouterr().out
+    assert "is inside the 4.65% layout floor" in out
+    assert "re-run with --instructions" in out
+
+
+def ab_host():
+    import platform
+
+    return platform.node()
+
+
+def test_require_floor_refuses_an_unbounded_run(monkeypatch, tmp_path):
+    floors_path = tmp_path / "floors.json"
+    write_floors(floors_path, [])
+    monkeypatch.setattr(sys, "argv", [
+        "ab.py", "--bench", "synthetic", "--forms", "literal-str",
+        "--samples", "1", "--baseline", "a", "--candidate", "b",
+        "--floors", str(floors_path), "--require-floor",
+    ])
+    import ab
+
+    monkeypatch.setattr(ab, "run_point", lambda *a, **k: {
+        "wall_s": 1.0, "check": {"kind": "str"}})
+    with pytest.raises(SystemExit, match="no layout floor for literal-str/1t"):
+        ab.main()

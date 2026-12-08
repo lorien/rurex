@@ -211,6 +211,18 @@ layout, so they are what separates "does less work" from "lands in a
 better place". It needs `perf` (Linux); the ratio is per call for a module
 that reports its call count, and per pass for the corpus runs.
 
+A floor belongs to the host and the build recipe, not to a run, so it is
+measured once and recorded: `benchmarks/floors.py --record FILE` stores the
+`--layout-floor` rows of an `ab.py --json` payload in
+`benchmarks/floors.json` (keyed by host, bench, form and thread count), and
+every later run reads them back — `--floors PATH` points elsewhere. A row
+whose candidate delta is inside its stored floor says so (and says to add
+`--instructions` when the work was not counted); a row with no floor at all
+says that too. `--require-floor` turns either gap into an error, and the
+published runs gate on it: `make bench`, `make bench-telegram` and
+`make bench-html` start with `floors.py --require`, so a host that never
+measured its floor cannot produce a page.
+
 The real-world pages (`telegram-benchmark.md`,
 `homepage-benchmark.md`) publish the median of three complete runs. Run
 the benchmark three times, copy each result file, then merge them:

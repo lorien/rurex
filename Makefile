@@ -72,13 +72,20 @@ rust-test:
 
 check: fmt clippy rust-test test-all
 
+# Publishing a number needs a layout floor: without one, a few percent of
+# the row is build layout and nothing can tell a real delta from it (see
+# benchmarks/floors.py and issue #10). The check runs first so a host that
+# has never measured its floor stops the publication before it costs an
+# hour.
 bench: build-release
 	@$(MAKE) build-free
+	$(PYTHON) benchmarks/floors.py --require --bench suite
 	$(PYTHON) benchmarks/run.py
 	$(PYTHON) benchmarks/bench_tables.py
 	$(PYTHON) benchmarks/make_charts.py
 
 bench-telegram: build-release build-free
+	$(PYTHON) benchmarks/floors.py --require --bench telegram
 	$(PYTHON) benchmarks/telegram.py
 	$(PYTHON) benchmarks/telegram_charts.py
 
@@ -86,6 +93,7 @@ bench-rebar:
 	$(PYTHON) benchmarks/rebar_run.py
 
 bench-html: build-release build-free
+	$(PYTHON) benchmarks/floors.py --require --bench homepage
 	$(PYTHON) benchmarks/frontend_html.py
 	$(PYTHON) benchmarks/frontend_html_charts.py
 
