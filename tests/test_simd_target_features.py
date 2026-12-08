@@ -10,17 +10,25 @@ lost six times its cost that way (+24% of a cold UCS-4 call instead of
 The rule is inverted from "does this function look like it uses AVX2" to
 "every function here is AVX2 unless it is on the allowlist": a helper can
 reach an intrinsic through another helper, so no text search can tell
-whether the attribute is needed. `bmi2` works the same way, one level
-down: a function that uses `pext`/`pdep` directly, or that calls one that
-does, needs it too — for allowlisted functions as well, since reaching
-`bmi2` from code that must run without AVX2 is a contradiction.
+whether the attribute is needed.
+
+`bmi2` is a split rule, and the split is deliberate. A function that uses
+`pext`/`pdep` itself, or that calls one that does, must carry `bmi2` —
+including an allowlisted function, which may not use an intrinsic at all.
+What an allowlisted function *may* do is call an attributed helper:
+`transcode` hands the work to the kernel exactly once per call, after
+`supported()`, and that one un-inlined call is what the dispatcher exists
+to make.
+
+Comments are removed before any rule reads the text, so prose cannot
+satisfy or trip a check; an attribute counts only when it is a
+`#[target_feature(...)]` line of its own (a `cfg_attr`-wrapped one does not
+enable the feature on this target), and it must open and close on one line.
 
 What a source test cannot see: whether the compiler actually inlined,
 items produced by a macro, and intrinsics behind an FFI call. It proves
 that the attribute the inliner needs is present, on the items it can
-parse, and it fails loudly rather than silently when it cannot parse one
-(attributes must stay on a single line, and `test_no_function_escapes_the_scan`
-catches a `fn` the item regex misses).
+parse, and it fails loudly rather than silently when it cannot parse one.
 """
 
 import pathlib
@@ -40,9 +48,7 @@ ALLOWED = {
 
 AVX2_INTRINSIC = re.compile(r"_mm256_|_mm_|__m256i|__m128i")
 BMI2_INTRINSIC = re.compile(r"_pext_|_pdep_")
-# The module boundary is the pair, not the attribute alone: `#[cfg(test)]`
-# may legitimately appear on an item earlier in the file, or inside a
-# comment, and neither means the scan should stop there.
+ENABLE = re.compile(r'enable\s*=\s*"([^"]*)"')
 TEST_MODULE = re.compile(r"(?m)^#\[cfg\(test\)\]\s*\n\s*mod\s+tests\b")
 ITEM = re.compile(
     r"(?m)^[ \t]*(?P<signature>(?:(?:pub(?:\([^)]*\))?|unsafe|const|async"
@@ -50,9 +56,34 @@ ITEM = re.compile(
 )
 
 
+def strip_comments(text):
+    """The text with `//` and `/* */` comments blanked, newlines kept.
+
+    Every rule reads this, so a comment can never satisfy or trip one, and
+    a commented-out `#[cfg(test)]` cannot end the scan.
+    """
+    out = []
+    i = 0
+    while i < len(text):
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = len(text) if end == -1 else end + 2
+            out.append("".join("\n" if ch == "\n" else " " for ch in text[i:end]))
+            i = end
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            end = len(text) if end == -1 else end
+            out.append(" " * (end - i))
+            i = end
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
 def body_source(text=None):
-    """The file (or the given text) before the test module."""
-    text = SOURCE.read_text() if text is None else text
+    """The file (or the given text) before the test module, comment-free."""
+    text = strip_comments(SOURCE.read_text() if text is None else text)
     match = TEST_MODULE.search(text)
     assert match, "the test module marker moved; this scan needs updating"
     return text[: match.start()]
@@ -73,56 +104,53 @@ def items(text=None):
 
 
 def attributes_above(text, start):
-    """The single-line attribute block above an item, joined.
+    """The single-line attribute lines directly above an item.
 
-    Only lines that start with `#[` are collected, so no comment can ever
-    satisfy a feature check; blank lines and comments between attributes
-    are skipped. Multi-line attributes are refused by
-    `multiline_attribute_offenders` rather than half-read here.
+    Returns them as a list: a `cfg_attr`-wrapped attribute is a different
+    attribute and must not be mistaken for the feature one, which is why
+    `has_feature` looks at each line separately.
     """
     collected = []
     for line in reversed(text[:start].splitlines()):
         stripped = line.strip()
-        if not stripped or stripped.startswith("//"):
+        if not stripped:
             continue
         if not stripped.startswith("#["):
             break
         collected.append(stripped)
-    return " ".join(reversed(collected))
+    return list(reversed(collected))
 
 
 def multiline_attribute_offenders(text=None):
     """Attribute lines that do not open and close on the same line."""
-    offenders = []
-    for number, line in enumerate(body_source(text).splitlines(), 1):
-        stripped = line.strip()
-        if stripped.startswith("#[") and stripped.count("[") != stripped.count("]"):
-            offenders.append((number, stripped))
-    return offenders
-
-
-def code_only(body):
-    """The body with comments removed, so prose cannot trip or satisfy a rule."""
-    body = re.sub(r"/\*.*?\*/", " ", body, flags=re.S)
-    return re.sub(r"//[^\n]*", "", body)
+    return [
+        (number, stripped)
+        for number, line in enumerate(body_source(text).splitlines(), 1)
+        for stripped in (line.strip(),)
+        if stripped.startswith("#[") and stripped.count("[") != stripped.count("]")
+    ]
 
 
 def has_feature(item, feature):
-    """Whether the item's attributes enable `feature`.
+    """Whether a `#[target_feature(...)]` line of this item enables `feature`.
 
-    Matches one `enable`, several in one attribute, and a
-    `cfg_attr`-wrapped form, because all three compile to the same thing.
+    One `enable` per line, several `enable` keys in one attribute, and a
+    comma-separated list inside one string (`"avx2,bmi2"`) all count, since
+    rustc accepts all three. A `cfg_attr`-wrapped attribute does not.
     """
-    return re.search(
-        rf'target_feature\([^)]*enable\s*=\s*"{feature}"', item["attributes"]
-    ) is not None
+    for attribute in item["attributes"]:
+        if not attribute.startswith("#[target_feature("):
+            continue
+        for names in ENABLE.findall(attribute):
+            if feature in {name.strip() for name in names.split(",")}:
+                return True
+    return False
 
 
 def calls(item, names):
     """Whether the item's body calls one of `names`, turbofish included."""
-    body = code_only(item["body"])
     return any(
-        re.search(rf"\b{re.escape(name)}\s*(::<[^;()]*>)?\s*\(", body)
+        re.search(rf"\b{re.escape(name)}\s*(::<[^;()]*>)?\s*\(", item["body"])
         for name in names
     )
 
@@ -140,21 +168,16 @@ def intrinsic_in_allowed(text=None):
         item["name"]
         for item in items(text)
         if item["name"] in ALLOWED
-        and (
-            AVX2_INTRINSIC.search(code_only(item["body"]))
-            or BMI2_INTRINSIC.search(code_only(item["body"]))
-        )
+        and (AVX2_INTRINSIC.search(item["body"]) or BMI2_INTRINSIC.search(item["body"]))
     ]
 
 
 def bmi2_offenders(text=None):
     """Functions that must carry `bmi2` but do not.
 
-    An allowlisted function is exempt from the *call* half on purpose:
-    `transcode` calls the kernel exactly to hand it the work, after
-    `supported()`, and that one un-inlined call per call is the design.
-    An allowlisted function may still not use `pext`/`pdep` itself —
-    `intrinsic_in_allowed` holds that half.
+    The *use* half applies to everyone, allowlist included. The *call*
+    half exempts allowlisted functions: an un-inlined call from the
+    dispatcher is its purpose, not an accident.
     """
     everything = list(items(text))
     bmi2_users = {item["name"] for item in everything if has_feature(item, "bmi2")}
@@ -163,7 +186,7 @@ def bmi2_offenders(text=None):
         for item in everything
         if not has_feature(item, "bmi2")
         and (
-            BMI2_INTRINSIC.search(code_only(item["body"]))
+            BMI2_INTRINSIC.search(item["body"])
             or (
                 item["name"] not in ALLOWED
                 and calls(item, bmi2_users - {item["name"]})
@@ -229,15 +252,25 @@ def test_the_allowlist_matches_the_file():
     )
 
 
+def escaped_functions(text=None):
+    """Names of items the rule reader cannot see.
+
+    Every `fn` in the text is checked, not every line start, so a second
+    item on one line cannot hide either.
+    """
+    text = body_source(text)
+    spans = [match.span("signature") for match in ITEM.finditer(text)]
+    return [
+        match.group(1)
+        for match in re.finditer(r"\bfn\s+(\w+)", text)
+        if not any(start <= match.start() < stop for start, stop in spans)
+    ]
+
+
 def test_no_function_escapes_the_scan():
     # An item the regex cannot see is an item the rules do not apply to.
-    text = body_source()
-    seen = {match.start() for match in ITEM.finditer(text)}
-    for match in re.finditer(r"(?m)^[ \t]*(?P<line>.*\bfn\s+\w+)", text):
-        stripped = match.group("line").strip()
-        if stripped.startswith("//"):
-            continue
-        assert match.start() in seen, f"unscanned function: {stripped}"
+    escaped = escaped_functions()
+    assert not escaped, f"functions the scan cannot see: {escaped}"
 
 
 # --- self-tests: the rules fire on the mutations they exist for --------
@@ -252,13 +285,17 @@ def test_a_new_helper_without_the_attribute_is_flagged():
     )) == ["helper"]
 
 
-def test_a_caller_of_a_feature_helper_is_flagged():
-    # No intrinsic in the caller's own text: the old heuristic missed this.
+def test_an_indented_item_is_seen():
     assert avx2_offenders(with_test_module(
-        '#[target_feature(enable = "avx2")]\n'
-        "unsafe fn helper(v: u32) -> u32 { v }\n"
-        "unsafe fn caller(v: u32) -> u32 { helper(v) }\n"
-    )) == ["caller"]
+        "mod inner {\n    unsafe fn helper(v: u32) -> u32 { v }\n}\n"
+    )) == ["helper"]
+
+
+def test_a_second_item_on_one_line_is_reported():
+    text = with_test_module(
+        "unsafe fn first(v: u32) -> u32 { v } unsafe fn second() {}\n"
+    )
+    assert escaped_functions(text) == ["second"]
 
 
 def test_a_comment_cannot_satisfy_a_feature_check():
@@ -266,6 +303,32 @@ def test_a_comment_cannot_satisfy_a_feature_check():
         '// a note: #[target_feature(enable = "avx2")] is needed here\n'
         "unsafe fn helper(v: u32) -> u32 { v }\n"
     )) == ["helper"]
+    # The same line inside a block comment, which the old walk collected.
+    assert avx2_offenders(with_test_module(
+        '/*\n#[target_feature(enable = "avx2")] */\n'
+        "unsafe fn helper(v: u32) -> u32 { v }\n"
+    )) == ["helper"]
+
+
+def test_a_cfg_attr_wrapped_attribute_does_not_count():
+    assert avx2_offenders(with_test_module(
+        '#[cfg_attr(target_arch = "wasm32", '
+        'target_feature(enable = "avx2"))]\n'
+        "unsafe fn helper(v: u32) -> u32 { v }\n"
+    )) == ["helper"]
+
+
+def test_a_comma_separated_enable_list_counts():
+    # rustc accepts `enable = "avx2,bmi2"` and enables both.
+    assert avx2_offenders(with_test_module(
+        '#[target_feature(enable = "avx2,bmi2")]\n'
+        "unsafe fn helper(v: u32) -> u32 { v }\n"
+    )) == []
+    assert bmi2_offenders(with_test_module(
+        '#[target_feature(enable = "avx2,bmi2")]\n'
+        "unsafe fn bits(v: u32) -> u32 { v }\n"
+        "unsafe fn caller(v: u32) -> u32 { bits(v) }\n"
+    )) == ["caller"]
 
 
 def test_a_multi_line_attribute_is_reported_instead_of_half_read():
@@ -275,9 +338,8 @@ def test_a_multi_line_attribute_is_reported_instead_of_half_read():
         ")]\n"
         "unsafe fn helper(v: u32) -> u32 { v }\n"
     )
-    assert [line for line, _ in multiline_attribute_offenders(text)]
-    # And the false failure it would otherwise cause is this rule's job to
-    # report, not to leave a mystery.
+    assert multiline_attribute_offenders(text)
+    # And the false failure it would otherwise cause is reported here.
     assert "helper" in avx2_offenders(text)
 
 
@@ -296,8 +358,6 @@ def test_an_allowlisted_function_may_not_use_pext_itself():
 
 
 def test_an_allowlisted_caller_is_exempt_but_a_plain_caller_is_not():
-    # The dispatcher calls the kernel once per call, by design; anything
-    # else reaching a bmi2 helper must carry the attribute.
     text = with_test_module(
         '#[target_feature(enable = "bmi2")]\n'
         "unsafe fn bits(v: u32) -> u32 { v }\n"
@@ -307,20 +367,22 @@ def test_an_allowlisted_caller_is_exempt_but_a_plain_caller_is_not():
     assert bmi2_offenders(text) == ["caller"]
 
 
-def test_a_comment_mentioning_a_helper_is_not_a_call():
+def test_a_comment_mentioning_the_helper_is_not_a_call():
+    # The comment names the same helper the rule looks for, so disabling
+    # comment stripping makes this test fail.
     assert bmi2_offenders(with_test_module(
         '#[target_feature(enable = "bmi2")]\n'
         "unsafe fn bits(v: u32) -> u32 { v }\n"
         "unsafe fn transcode(v: u32) -> u32 {\n"
-        "    // the kernel is called once per chunk(x) elsewhere\n"
+        "    // bits(v) is called once per chunk elsewhere\n"
         "    v\n"
         "}\n"
     )) == []
 
 
-def test_a_comment_holding_the_module_marker_does_not_truncate_the_scan():
+def test_a_block_comment_holding_the_marker_does_not_truncate_the_scan():
     text = (
-        "/*\n#[cfg(test)]\n*/\n"
+        "/*\n#[cfg(test)]\nmod tests {\n}\n*/\n"
         "unsafe fn helper(v: u32) -> u32 { v }\n"
         "#[cfg(test)]\nmod tests {\n}\n"
     )

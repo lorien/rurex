@@ -51,10 +51,19 @@ Benchmark host, `benchmarks/synthetic.py --forms cold-ucs4`,
 
 Floors on this row: sampling +0.26%, layout -0.32%. `X vs Y` means Y
 measured against X, so a positive number is Y slower and a positive
-instruction count is Y executing more. Re-measured after the review pass,
-same direction and magnitude: `main` vs this change -9.98% wall
-[-10.85, -9.14] and -6.02% instructions; this change vs the no-guard stub
-+0.25% instructions (the stub still does no less work, and no more).
+instruction count is Y executing more.
+
+Re-measured after the review pass (`f04cdb8`, same builds and workload,
+4 samples, raw file `final-a-d.json` and `final-d-b.json` on the host):
+
+| comparison | wall | instructions |
+|---|---|---|
+| `main` vs this change, surrogate-free | -9.98% [-10.85, -9.14] | -6.02% |
+| this change vs a no-guard stub | +5.61% [+5.32, +6.62] (stub slower) | +0.25% |
+
+The instruction difference against the stub is zero within the ~2%
+run-to-run noise for this workload (the stub executes 0.25% more), so the
+deferred build does no more work than one with no check at all.
 
 ### Spec/ADR amendments
 

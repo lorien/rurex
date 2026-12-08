@@ -81,15 +81,22 @@ Floors on D, same builds: sampling +0.26% [-0.00, +0.80], layout -0.32%
 | A vs D, one lone surrogate at the end | +4.1% | +3.4% |
 | B vs D, one lone surrogate at the end | +9.1% | +9.8% |
 
-Re-measured after the review pass, same direction and magnitude: A vs D
--9.98% wall [-10.85, -9.14] and -6.02% instructions; D vs B +5.61% wall
-and +0.25% instructions.
+Re-measured after the review pass, same builds and workload, 4 samples:
+
+| comparison | wall | instructions |
+|---|---|---|
+| A vs D, surrogate-free | -9.98% [-10.85, -9.14] | -6.02% |
+| D vs B, surrogate-free | +5.61% [+5.32, +6.62] (B slower) | +0.25% |
+
+The instruction difference against B is zero within the ~2% run-to-run
+noise for this workload (B executes 0.25% more), i.e. D does no more work
+than a build with no check at all.
 
 `X vs Y` means Y measured against X, so a positive number is Y slower; a
-positive instruction count is Y executing more. The last two rows are D
-against two baselines under the same workload (256 Ki characters, one lone
-surrogate at the end), measured with a timed loop and `perf stat` rather
-than with the paired driver: against `main`, which also checks, the
+positive instruction count is Y executing more. The two surrogate rows are
+D against two baselines under the same workload (256 Ki characters, one
+lone surrogate at the end), measured with a timed loop and `perf stat`
+rather than with the paired driver: against `main`, which also checks, the
 deferred scan costs 4.1% of the call; against a build with no check at all
 it is the whole price of the scan, about 9%. Quote whichever the question
 is about, and say which.
