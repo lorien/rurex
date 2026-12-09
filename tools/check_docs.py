@@ -237,12 +237,26 @@ def status_paragraph(text):
     return "\n".join(out)
 
 
-def adr_records():
-    """(number, path) for every ADR, ordered."""
-    records = []
-    for path in sorted(ADR_DIR.glob("*.md")):
+ADR_NAME = re.compile(r"\d{4}-[\w.-]+\.md$")
+
+
+def label(path):
+    """A path as the findings print it: repo-relative when possible."""
+    try:
+        return path.relative_to(REPO).as_posix()
+    except ValueError:
+        return path.name
+
+
+def adr_records(adr_dir=ADR_DIR):
+    """(records, strays): `(number, path)` pairs, and files that are not ADRs."""
+    records, strays = [], []
+    for path in sorted(adr_dir.glob("*.md")):
+        if not ADR_NAME.match(path.name):
+            strays.append(path)
+            continue
         records.append((int(path.name[:4]), path))
-    return records
+    return records, strays
 
 
 def adr_findings(index_text, records):
@@ -280,9 +294,16 @@ def adr_findings(index_text, records):
     return findings
 
 
-def check_adrs():
-    records = [(number, path.name, path.read_text(encoding="utf-8")) for number, path in adr_records()]
-    return adr_findings(ADR_INDEX.read_text(encoding="utf-8"), records)
+def check_adrs(adr_dir=ADR_DIR, index=ADR_INDEX):
+    pairs, strays = adr_records(adr_dir)
+    findings = [
+        f"{label(path)}: not an ADR record (expected NNNN-name.md)" for path in strays
+    ]
+    records = [
+        (number, path.name, path.read_text(encoding="utf-8")) for number, path in pairs
+    ]
+    findings += adr_findings(index.read_text(encoding="utf-8"), records)
+    return findings
 
 
 # --- counts --------------------------------------------------------------
@@ -336,24 +357,34 @@ def check_report(base):
         print(f"note: base {base!r} not found; skipping the report check")
         return []
     changed = set(_git_lines(["diff", "--name-only", f"{base}...HEAD"]))
-    # A report is usually written before it is committed, and `make check`
-    # runs before the commit, so the working tree counts too.
+    # A report is written before the commit that adds it, and `make check`
+    # may run before that commit, so the working tree counts too.
     changed |= set(_git_lines(["diff", "--name-only"]))
     changed |= set(_git_lines(["diff", "--name-only", "--cached"]))
-    changed |= set(_git_lines(["ls-files", "--others", "--exclude-standard"]))
-    if not any(name.startswith("spec/docs/") for name in changed):
-        return []
-    return report_findings(changed, REPO)
+    untracked = set(_git_lines(["ls-files", "--others", "--exclude-standard"]))
+    changed |= untracked
+    added = set(_git_lines(["diff", "--diff-filter=A", "--name-only", f"{base}...HEAD"]))
+    added |= set(_git_lines(["diff", "--diff-filter=A", "--name-only", "--cached"]))
+    added |= untracked
+    return report_findings(changed, REPO, added)
 
 
-def report_findings(changed, root):
-    """Findings for a change list, given a tree to read reports from."""
+def report_findings(changed, root, added):
+    """Findings for a change list, given a tree to read reports from.
+
+    `added` is the subset of `changed` this change creates: editing an old
+    report must not satisfy a rule that asks for a report of this session.
+    A heading inside a fenced block is an example, not the section.
+    """
     if not any(name.startswith("spec/docs/") for name in changed):
         return []
     reports = [
         name
         for name in changed
-        if name.startswith("spec/report/") and name.endswith(".md") and (root / name).exists()
+        if name in added
+        and name.startswith("spec/report/")
+        and name.endswith(".md")
+        and (root / name).exists()
     ]
     if not reports:
         return [
@@ -362,7 +393,8 @@ def report_findings(changed, root):
         ]
     findings = []
     for name in reports:
-        if not DOCS_CHECKED.search((root / name).read_text(encoding="utf-8")):
+        text = FENCED_CODE.sub("", (root / name).read_text(encoding="utf-8"))
+        if not DOCS_CHECKED.search(text):
             findings.append(f"{name}: no 'Docs checked' section (doc_sync.md)")
     return findings
 

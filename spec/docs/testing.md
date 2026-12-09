@@ -56,28 +56,33 @@ skip becomes a failure. CI and `make test-all` set it. Do not add
    reinstalls the plain release build and runs the suite against it once
    more, which leaves the installed extension benchmark-ready; the
    work-counting tests skip in that last run.
-4. `python -c "import rurex"` — imports cleanly in a fresh interpreter.
-5. No hard-coded credentials anywhere in the change.
-6. If the work publishes benchmark numbers: they were measured on the
+4. `make docs-check` — the documentation checks: the 80-column wrap,
+   relative links, the ADR index and its annotations, and the artifact
+   count in `dev.md`. Once the report exists, `make docs-report` adds the
+   gate that the change's report carries a `Docs checked` section (see
+   `skills/doc_sync.md`).
+5. `python -c "import rurex"` — imports cleanly in a fresh interpreter.
+6. No hard-coded credentials anywhere in the change.
+7. If the work publishes benchmark numbers: they were measured on the
    benchmark host (`web@regexus`), not on a development machine, and
    `benchmarks/results.json` names that host and the extension hashes.
    See "Benchmarks" in `dev.md`.
 
-`make check` runs items 1–3 in order.
+`make check` runs items 1–4 in order.
 
 CI runs the same checks on every push and PR to `main`
-(`.github/workflows/ci.yml`): the `rust` job covers 1–3, the `python`
-job builds the extension with `maturin develop --features counters`,
-runs `pytest` with `RUREX_REQUIRE_COUNTERS=1`, and
+(`.github/workflows/ci.yml`): the `rust` job covers items 1–2, the
+`python` job builds the extension with `maturin develop --features
+counters`, runs `pytest` with `RUREX_REQUIRE_COUNTERS=1` (item 3), and
 runs the conformance suites (below) on every matrix cell, Python
 3.10–3.15 plus the free-threaded builds (ADR-0021). The `docs` job runs
-`tools/check_docs.py`: the wrap rule, links, the ADR index and its
-annotations, the artifact count, and the `Docs checked` section of the
+`tools/check_docs.py` (item 4): the wrap rule, links, the ADR index and
+its annotations, the artifact count, and the `Docs checked` section of the
 change's report (`skills/doc_sync.md`). The 3.13 and 3.14t cells then
-build the release wheel, install it from the
-built file, check that it carries no `_counters` and that its metadata
-still names the declared keywords and classifiers, and run the suite
-again: that is the configuration users install (issue #4). Runs and logs:
+build the release wheel, install it from the built file, check that it
+carries no `_counters` and that its metadata still names the declared
+keywords and classifiers, and run the suite again: that is the
+configuration users install (issue #4). Runs and logs:
 https://github.com/lorien/rurex/actions
 
 ## Oracle guard: never share a process with the `re` shim

@@ -53,11 +53,11 @@ Smoke check:
 
 `make check` runs `cargo fmt --check`, `cargo clippy --all-targets --
 -D warnings` (with and without the `counters` feature), `cargo test`,
-`make test-all`, and `tools/check_docs.py` (the documentation checks:
-the wrap rule, links, the ADR index and its annotations, the artifact
-count, and the report's `Docs checked` section against `origin/main`; see
-`conventions.md` and `skills/doc_sync.md`). `make test-all` builds the
-counting test extension
+`make test-all`, and `tools/check_docs.py` (the wrap rule, links, the ADR
+index and its annotations, the artifact count; see `conventions.md` and
+`skills/doc_sync.md`). The report gate needs the report to exist, so it is
+a separate target, `make docs-report`, run once the report is written.
+`make test-all` builds the counting test extension
 (`make build-test`), runs `pytest tests/` with `RUREX_REQUIRE_COUNTERS=1`,
 runs the conformance suites, reinstalls the plain release build and runs
 the suite against it once more (the work-counting tests skip there), so

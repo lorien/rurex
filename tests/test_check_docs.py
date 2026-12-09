@@ -264,11 +264,11 @@ def test_count_findings_matches_wheels_plus_sdist():
 
 
 def test_report_findings_ignores_a_change_that_leaves_spec_docs_alone(tmp_path):
-    assert check_docs.report_findings(["src/lib.rs"], tmp_path) == []
+    assert check_docs.report_findings(["src/lib.rs"], tmp_path, set()) == []
 
 
 def test_report_findings_wants_a_report_when_spec_docs_change(tmp_path):
-    findings = check_docs.report_findings(["spec/docs/api.md"], tmp_path)
+    findings = check_docs.report_findings(["spec/docs/api.md"], tmp_path, set())
     assert findings == [
         "spec/docs/ changed, but the change adds no report under "
         "spec/report/: add one with a 'Docs checked' section (doc_sync.md)"
@@ -280,11 +280,43 @@ def test_report_findings_wants_the_docs_checked_section(tmp_path):
     report.parent.mkdir(parents=True)
     report.write_text("## Report on task: x\n\n### Done\n\n- y\n")
     changed = ["spec/docs/api.md", "spec/report/2026/12/09/report-1-x.md"]
-    assert check_docs.report_findings(changed, tmp_path) == [
+    assert check_docs.report_findings(changed, tmp_path, set(changed)) == [
         "spec/report/2026/12/09/report-1-x.md: no 'Docs checked' section (doc_sync.md)"
     ]
     report.write_text("## Report on task: x\n\n### Docs checked\n\n- api.md:12 — y — read\n")
-    assert check_docs.report_findings(changed, tmp_path) == []
+    assert check_docs.report_findings(changed, tmp_path, set(changed)) == []
+
+
+def test_report_findings_wants_a_new_report_not_an_edited_one(tmp_path):
+    report = tmp_path / "spec/report/2026/12/08/old.md"
+    report.parent.mkdir(parents=True)
+    report.write_text("## Report on task: old\n\n### Docs checked\n\n- x\n")
+    changed = ["spec/docs/api.md", "spec/report/2026/12/08/old.md"]
+    assert check_docs.report_findings(changed, tmp_path, set()) == [
+        "spec/docs/ changed, but the change adds no report under "
+        "spec/report/: add one with a 'Docs checked' section (doc_sync.md)"
+    ]
+
+
+def test_report_findings_ignores_a_heading_inside_a_fence(tmp_path):
+    report = tmp_path / "spec/report/2026/12/09/report-1-x.md"
+    report.parent.mkdir(parents=True)
+    report.write_text("## Report on task: x\n\n```\n### Docs checked\n```\n")
+    changed = ["spec/docs/api.md", "spec/report/2026/12/09/report-1-x.md"]
+    assert check_docs.report_findings(changed, tmp_path, set(changed)) == [
+        "spec/report/2026/12/09/report-1-x.md: no 'Docs checked' section (doc_sync.md)"
+    ]
+
+
+def test_check_adrs_reports_a_file_that_is_not_a_record(tmp_path):
+    adr_dir = tmp_path / "adr"
+    adr_dir.mkdir()
+    (adr_dir / "0000-format.md").write_text(adr_text(0))
+    (adr_dir / "README.md").write_text("# notes\n")
+    index = tmp_path / "index.md"
+    index.write_text("0000-format.md\n")
+    findings = check_docs.check_adrs(adr_dir, index)
+    assert findings == ["README.md: not an ADR record (expected NNNN-name.md)"]
 
 
 # --- the tree ------------------------------------------------------------

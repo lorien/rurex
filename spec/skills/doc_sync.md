@@ -51,9 +51,12 @@ until it can be, or say what would test it.
 
 ## The mechanical half
 
-`python3 tools/check_docs.py` checks what prose cannot be trusted to carry:
+`make docs-check` (inside `make check`) and `make docs-report` run
+`tools/check_docs.py`, which checks what prose cannot be trusted to carry:
 the 80-column wrap, relative links, the ADR index and numbering, ADR
-`Status:` annotations against the records that revise them, the artifact
-count in `dev.md` against the release workflow, and (with `--base`) that a
-change touching `spec/docs/` carries a report with a `### Docs checked`
-section. It cannot check whether the words are true; that is the review.
+`Status:` annotations against the records that revise them, and the
+artifact count in `dev.md` against the release workflow. `docs-report`
+adds the one check that needs the report to exist: a change touching
+`spec/docs/` must add a report with a `### Docs checked` section, compared
+against `BASE` (`origin/main` by default). It cannot check whether the
+words are true; that is the review.

@@ -70,13 +70,16 @@ clippy:
 rust-test:
 	cargo test
 
-# The documentation checks (spec/docs/conventions.md, spec/skills/doc_sync.md):
-# wrap, links, ADR index and annotations, counts, and the report's
-# `Docs checked` section against BASE. Stdlib only, so it needs no venv; it
-# runs right after `fmt`, before the builds. `BASE` is skipped when the ref
-# is absent (a fresh clone without the remote branch).
+# The documentation checks (spec/docs/conventions.md, spec/skills/doc_sync.md).
+# `docs-check` runs the ones that need no report (wrap, links, ADRs, counts):
+# stdlib only, so no venv, and it sits in `make check` right after `fmt`.
+# `docs-report` adds the gate that needs the report to exist, so `work.md`
+# runs it once the report is written, and CI runs it on the PR.
 BASE ?= origin/main
 docs-check:
+	python3 tools/check_docs.py
+
+docs-report:
 	python3 tools/check_docs.py --base $(BASE)
 
 check: fmt docs-check clippy rust-test test-all

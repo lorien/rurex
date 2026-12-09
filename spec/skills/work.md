@@ -14,7 +14,9 @@ After task is done do these action (in this very order):
 - verify the documentation sync (see `doc_sync.md`) and correct every stale
   claim in the same change
 - create new report file (see `report_tracking.md`), including its
-  `### Docs checked` section
+  `### Docs checked` section, then run `make docs-report`, which checks that
+  section against `BASE` (`make check` deliberately runs only the checks
+  that do not need the report)
 - reconcile report markers (see `report_tracking.md`): run
   `grep -rn "\[open\]|\[needs-decision\]" spec/report/` and mark `[acted]`
   any item this work resolved, appending a one-line note; the reported set

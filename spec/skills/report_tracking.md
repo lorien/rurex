@@ -22,7 +22,7 @@ The report opens with what was done, then the suggestions:
 - `### Docs checked` — one line per document the change touched, in the
   form `path:line — claim — how verified` (the search, the code read, the
   command, the test). Required when the change touches `spec/docs/`:
-  `tools/check_docs.py` fails a change that edits `spec/docs/` without a
+  `make docs-report` fails a change that edits `spec/docs/` without a new
   report carrying this section. See `doc_sync.md`.
 - `### Spec/ADR amendments` — spec/doc/ADR changes suggested.
 - `### Future-task notes` — reminders for work that later tasks must do.
