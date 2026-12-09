@@ -27,6 +27,10 @@ one form, so the table can be reproduced through `ab.py` on any host.
   eight characters on every one, and reports a match checksum.
 - `spec/docs/dev.md` names the form among the three the corpus runs cannot
   measure, and says what it is for.
+- Review follow-up: `window` is typed `tuple | None` and `build()` asserts
+  that a window is declared only on a search form, so a `Form(op="sub",
+  window=...)` fails instead of silently timing a search. A test covers
+  the rejected shape.
 - Ran it end to end with two real builds: `ab.py --bench synthetic
   --forms window-search` against `main` and the PR#23 head reported
   `ratio=-0.9990` (the candidate answers in about a thousandth of the
@@ -49,6 +53,10 @@ one form, so the table can be reproduced through `ab.py` on any host.
   flag.
 - No other document describes the synthetic registry: searched
   `rg -n 'synthetic|forms' spec/docs docs README.md`.
+- `benchmarks/synthetic.py:241` — the window is a search-only shape —
+  re-read against `build()`'s dispatch order; the assertion makes the
+  contract explicit and `test_a_window_on_a_non_search_form_is_rejected`
+  pins it.
 
 ### Spec/ADR amendments
 

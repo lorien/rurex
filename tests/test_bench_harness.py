@@ -288,6 +288,14 @@ def test_the_window_form_times_a_windowed_search():
     assert check == {"kind": "match", "span": check["span"]}
 
 
+def test_a_window_on_a_non_search_form_is_rejected():
+    import synthetic
+
+    form = synthetic.FORMS["literal-str"]._replace(window=(8, 0))
+    with pytest.raises(AssertionError):
+        synthetic.build(form)
+
+
 def test_a_cold_form_never_reuses_a_warmed_object():
     import synthetic
 

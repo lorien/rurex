@@ -90,7 +90,7 @@ class Form(NamedTuple):
     fresh: bool = False
     patterns: tuple = ()
     mutable: bool = False
-    window: object = None
+    window: tuple | None = None
 
 
 FORMS = {
@@ -235,6 +235,10 @@ def build(form):
 
         return builder, digest_many([rx.match(doc, at) for at in positions])
 
+    # A window is only meaningful for a search: `sub` and `match` have their
+    # own shapes, so a form that declares one on another op is a mistake, not
+    # a scenario, and it fails here instead of silently timing a search.
+    assert form.window is None or form.op == "search", form
     if form.window is not None:
         start_from_end, end_from_end = form.window
 
