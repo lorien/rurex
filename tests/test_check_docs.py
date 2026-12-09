@@ -105,6 +105,12 @@ def test_an_indented_block_after_a_blank_line_is_exempt():
     assert flagged("intro\n\n    " + LONG + "\n") == []
 
 
+def test_an_indented_block_after_a_fence_or_heading_is_code():
+    """A fence or heading ends a block, so code may follow it directly."""
+    assert flagged("```\ncode\n```\n    " + LONG + "\n") == []
+    assert flagged("# Title\n    " + LONG + "\n") == []
+
+
 def test_an_indented_line_directly_after_prose_is_checked():
     """CommonMark needs a blank line before an indented code block."""
     assert flagged("a paragraph\n    " + LONG) == [2]
@@ -121,6 +127,7 @@ def test_an_indented_block_ends_at_the_first_unindented_line():
 def test_a_real_heading_is_exempt():
     assert flagged("# " + LONG) == []
     assert flagged("###### " + LONG) == []
+    assert flagged("#\t" + LONG) == []  # a tab is a heading boundary too
 
 
 def test_a_hash_without_a_space_is_not_a_heading():

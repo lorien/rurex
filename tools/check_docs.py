@@ -46,7 +46,7 @@ BARE_URL = re.compile(r"https?://\S+")
 FENCE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 # An ATX heading needs a space (or the end of the line) after one to six
 # hashes; `#1` is a paragraph.
-HEADING = re.compile(r"#{1,6}(?: |$)")
+HEADING = re.compile(r"#{1,6}(?:[ \t]|$)")
 # A table row has at least two pipes; a paragraph that starts with one pipe
 # is not a row.
 TABLE_ROW = re.compile(r"\|.*\|")
@@ -101,31 +101,37 @@ def violations(text, limit=LIMIT, adr=False):
     out = []
     fence = None
     in_code = False
-    prev_blank = True
+    # An indented code block cannot interrupt a paragraph, so it may start
+    # only after a blank line or after a line that ends another block.
+    boundary_before = True
     for number, line in enumerate(text.splitlines(), 1):
         stripped = line.lstrip()
         indent = indent_width(line)
         skip = False
+        boundary_after = not stripped
         if fence is not None:
             if fence_closes(line, fence):
                 fence = None
+                boundary_after = True
             skip = True
         else:
             opener = fence_opener(line)
             if opener is not None:
                 fence = opener
+                boundary_after = True
                 skip = True
             else:
                 if in_code:
                     in_code = bool(stripped) and indent >= 4
-                elif indent >= 4 and prev_blank:
+                elif indent >= 4 and boundary_before:
                     in_code = True
                 skip = in_code or is_exempt(line, adr)
+                boundary_after = boundary_after or bool(HEADING.match(stripped))
         if not skip:
             width = measured_width(line)
             if width > limit and " " in line[:limit]:
                 out.append((number, width, line))
-        prev_blank = not stripped
+        boundary_before = boundary_after
     return out
 
 

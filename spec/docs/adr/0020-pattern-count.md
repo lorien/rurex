@@ -71,6 +71,7 @@ advance, so it needs the engine's `find` path (forward DFA plus the reverse DFA
 that resolves the start), not the existence-only path; that difference is inside
 regex-automata, not something the binding chooses. The same applies to `search`,
 `findall` and `finditer`, whose four-worker profiles show the same shape.
+
 - The published benchmark rows do not change: rebar's models are
   engine-agnostic (`count` is `sum(1 for _ in finditer)`, others call
   `m.group(0)`), and the Telegram harness compares like with like, so a
