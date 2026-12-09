@@ -36,7 +36,8 @@ or directly:
 build the cost tests need: it adds the private `rurex._counters()`.
 Without it those tests skip, unless `RUREX_REQUIRE_COUNTERS=1` is set, which
 makes the missing counters a failure. Never benchmark or publish this
-build; the benchmark runners refuse to start on it (`benchmarks/measurement.py`).
+build; the benchmark runners refuse to start on it
+(`benchmarks/measurement.py`).
 
 `make build` is deliberately a release build. A debug extension left
 installed silently makes every benchmark several times slower; use
@@ -51,8 +52,9 @@ Smoke check:
     make check
 
 `make check` runs `cargo fmt --check`, `cargo clippy --all-targets --
--D warnings` (with and without the `counters` feature), `cargo test`, and
-`make test-all`. `make test-all` builds the counting test extension
+-D warnings` (with and without the `counters` feature), `cargo test`,
+`make test-all`, and `tools/check_docs.py` (the markdown wrap rule in
+`conventions.md`). `make test-all` builds the counting test extension
 (`make build-test`), runs `pytest tests/` with `RUREX_REQUIRE_COUNTERS=1`,
 runs the conformance suites, reinstalls the plain release build and runs
 the suite against it once more (the work-counting tests skip there), so
@@ -181,8 +183,9 @@ operation or in the storage kind. Two of the forms measure shapes the
 corpus runs cannot: `rotating-32` rotates a round over 32 compiled
 patterns on one document (a per-thread cache table's cliff), and
 `bytes-like-match` calls `match(buf, pos)` at every position of a
-`bytearray` (a one-shot call that copies its input). A point reports a `check` field — a
-checksum of its result — and the driver aborts when the two sides
+`bytearray` (a one-shot call that copies its input). A point reports a
+`check` field — a checksum of its result — and the driver aborts when the
+two sides
 disagree, because a build that produces the wrong result, or skips the
 work, would otherwise read as a speedup; points without a checksum (the
 corpus modules) are not compared. `synthetic.py` publishes nothing: its

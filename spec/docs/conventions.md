@@ -8,6 +8,14 @@
   not the truth.
 - Keep documents in sync with the implementation at every commit (see the
   Documentation Sync rule in `spec/skills/work.md`).
+- Prose wraps at 80 columns; `tools/check_docs.py` enforces it, and
+  `make check` and the CI `docs` job run that script. Fenced and indented
+  code, table rows, headings, an ADR `Status:` line, a link or image
+  target, and an unbreakable token are exempt: none of them can be
+  wrapped.
+- `spec/report/` and vendored directories are out of scope for the wrap
+  rule: reports quote archived task text, and vendored files are not ours
+  to reflow.
 
 ## ADRs
 

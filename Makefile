@@ -70,7 +70,12 @@ clippy:
 rust-test:
 	cargo test
 
-check: fmt clippy rust-test test-all
+# The markdown wrap rule (spec/docs/conventions.md). Stdlib only, so it
+# needs no venv; it runs right after `fmt`, before the builds.
+docs-check:
+	python3 tools/check_docs.py
+
+check: fmt docs-check clippy rust-test test-all
 
 # Publishing a number needs a layout floor: without one, a few percent of
 # the row is build layout and nothing can tell a real delta from it (see

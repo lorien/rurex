@@ -70,11 +70,12 @@ CI runs the same checks on every push and PR to `main`
 job builds the extension with `maturin develop --features counters`,
 runs `pytest` with `RUREX_REQUIRE_COUNTERS=1`, and
 runs the conformance suites (below) on every matrix cell, Python
-3.10–3.15 plus the free-threaded builds (ADR-0021). The 3.13 and 3.14t
-cells then build the release wheel, install it from the built file,
-check that it carries no `_counters` and that its metadata still names
-the declared keywords and classifiers, and run the suite again: that is
-the configuration users install (issue #4). Runs and logs:
+3.10–3.15 plus the free-threaded builds (ADR-0021). The `docs` job runs
+`tools/check_docs.py`, the markdown wrap rule in `conventions.md`. The
+3.13 and 3.14t cells then build the release wheel, install it from the
+built file, check that it carries no `_counters` and that its metadata
+still names the declared keywords and classifiers, and run the suite
+again: that is the configuration users install (issue #4). Runs and logs:
 https://github.com/lorien/rurex/actions
 
 ## Oracle guard: never share a process with the `re` shim

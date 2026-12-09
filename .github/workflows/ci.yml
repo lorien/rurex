@@ -37,6 +37,15 @@ jobs:
         env:
           PYO3_PYTHON: python3
 
+  docs:
+    # The markdown wrap rule (spec/docs/conventions.md). Standard-library
+    # Python only, so there is nothing to install and a wrap failure is
+    # named instead of hiding inside another job's log.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 tools/check_docs.py
+
   python:
     runs-on: ubuntu-latest
     strategy:
