@@ -8,12 +8,19 @@ hand-formatted table or split a link.
 
 A line is exempt when any of these holds:
 
-- it is inside a fenced code block (``` or ~~~), or indented four or more
-  columns (an indented code block: file trees, shell commands);
-- it is blank, a heading, a table row, or an ADR `Status:` line;
+- it is inside fenced code, or inside an indented code block (a run of
+  lines indented four or more columns that starts after a blank line);
+- it is blank, an ATX heading, a table row, or an ADR `Status:` line;
 - its width without markdown link and image targets, or bare URLs, is at
   most the limit: a URL cannot be wrapped, so it does not count;
 - it has no space in its first `limit` columns (one unbreakable token).
+
+Fences follow CommonMark: an opener is indented at most three spaces and
+carries three or more backticks or tildes (a backtick fence's info string
+may not contain a backtick); a closer is the same character, at least as
+long as the opener, with nothing but whitespace after it. A line indented
+four or more columns is never a fence, which is what keeps an indented
+code block from swallowing the prose after it.
 
 `spec/report/` is out of scope: reports are session logs that quote
 archived task text. Vendored directories are out of scope too.
@@ -34,6 +41,16 @@ LINK_TARGET = re.compile(r"\]\([^)]*\)")
 AUTOLINK = re.compile(r"<https?://[^>]*>")
 BARE_URL = re.compile(r"https?://\S+")
 
+# CommonMark fences: at most three spaces of indent, three or more of one
+# character, then an optional info string.
+FENCE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
+# An ATX heading needs a space (or the end of the line) after one to six
+# hashes; `#1` is a paragraph.
+HEADING = re.compile(r"#{1,6}(?: |$)")
+# A table row has at least two pipes; a paragraph that starts with one pipe
+# is not a row.
+TABLE_ROW = re.compile(r"\|.*\|")
+
 
 def measured_width(line):
     """Width counted for the rule: link and image targets do not count."""
@@ -43,43 +60,72 @@ def measured_width(line):
     return len(line)
 
 
-def is_exempt(line):
+def indent_width(line):
+    """Leading indentation in columns, with a tab taking four."""
+    stripped = line.lstrip()
+    return len(line[: len(line) - len(stripped)].expandtabs(4))
+
+
+def fence_opener(line):
+    """(character, length) when the line opens a fenced block, else None."""
+    match = FENCE.match(line)
+    if not match:
+        return None
+    fence, info = match.group("fence"), match.group("info")
+    if fence[0] == "`" and "`" in info:
+        return None
+    return fence[0], len(fence)
+
+
+def fence_closes(line, opener):
+    """True when the line closes the block opened by `opener`."""
+    match = FENCE.match(line)
+    if not match or match.group("info").strip():
+        return False
+    fence = match.group("fence")
+    return fence[0] == opener[0] and len(fence) >= opener[1]
+
+
+def is_exempt(line, adr=False):
     """True when the rule does not apply to this line at all."""
     stripped = line.lstrip()
-    # A tab indents to the next multiple of four, as CommonMark counts it.
-    if len(line[: len(line) - len(stripped)].expandtabs(4)) >= 4:
-        return True
     if not stripped:
         return True
-    if stripped.startswith("#") or stripped.startswith("|"):
+    if HEADING.match(stripped) or TABLE_ROW.match(stripped):
         return True
-    if line.startswith("Status:"):
-        return True
-    return False
+    return adr and line.startswith("Status: ")
 
 
-def violations(text, limit=LIMIT):
+def violations(text, limit=LIMIT, adr=False):
     """(line number, width, text) for every line that breaks the rule."""
     out = []
     fence = None
+    in_code = False
+    prev_blank = True
     for number, line in enumerate(text.splitlines(), 1):
         stripped = line.lstrip()
-        marker = stripped[:3]
+        indent = indent_width(line)
+        skip = False
         if fence is not None:
-            if stripped.startswith(fence):
+            if fence_closes(line, fence):
                 fence = None
-            continue
-        if marker in ("```", "~~~"):
-            fence = marker
-            continue
-        if is_exempt(line):
-            continue
-        width = measured_width(line)
-        if width <= limit:
-            continue
-        if " " not in line[:limit]:
-            continue
-        out.append((number, width, line))
+            skip = True
+        else:
+            opener = fence_opener(line)
+            if opener is not None:
+                fence = opener
+                skip = True
+            else:
+                if in_code:
+                    in_code = bool(stripped) and indent >= 4
+                elif indent >= 4 and prev_blank:
+                    in_code = True
+                skip = in_code or is_exempt(line, adr)
+        if not skip:
+            width = measured_width(line)
+            if width > limit and " " in line[:limit]:
+                out.append((number, width, line))
+        prev_blank = not stripped
     return out
 
 
@@ -116,7 +162,8 @@ def main(argv=None):
     for path in markdown_files():
         files += 1
         text = path.read_text(encoding="utf-8")
-        for number, width, line in violations(text, args.limit):
+        adr = path.parent.name == "adr"
+        for number, width, line in violations(text, args.limit, adr=adr):
             findings.append(f"{path}:{number}:{args.limit + 1}: {width} columns")
     if findings:
         print("\n".join(findings))

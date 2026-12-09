@@ -185,11 +185,10 @@ patterns on one document (a per-thread cache table's cliff), and
 `bytes-like-match` calls `match(buf, pos)` at every position of a
 `bytearray` (a one-shot call that copies its input). A point reports a
 `check` field — a checksum of its result — and the driver aborts when the
-two sides
-disagree, because a build that produces the wrong result, or skips the
-work, would otherwise read as a speedup; points without a checksum (the
-corpus modules) are not compared. `synthetic.py` publishes nothing: its
-numbers are review evidence, not a page.
+two sides disagree, because a build that produces the wrong result, or
+skips the work, would otherwise read as a speedup; points without a
+checksum (the corpus modules) are not compared. `synthetic.py` publishes
+nothing: its numbers are review evidence, not a page.
 
 Two floors bound different things, and a row below the second is not a
 result. `--aa` repeats one extension, so it bounds the sampling noise of a

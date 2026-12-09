@@ -314,16 +314,14 @@ buffer cannot move or be freed while another Python thread runs. The
 raw pointer crosses the detach as a `usize` because raw pointers are
 not `Ungil`; the scratch still comes from the calling thread's pool.
 
-A bytes-like haystack (bytearray, memoryview, array, mmap, ...) of a
-one-shot call is borrowed the same way. `extract_hay` exports its
-`Py_buffer` (`Export`, a `PyBUF_SIMPLE` request) and keeps it in
-`HayKeep::Buffer` until the call returns, so an exporter that honors exports
-(`ctypes.resize`
-does not) cannot be resized or freed while a scan runs: CPython raises
-`BufferError` on a resize meanwhile, as in `re`. A C-contiguous export is
-read where it lies; anything else (a strided memoryview, which `re`
-rejects) takes the old `bytes(obj)` copy, which also raises `re`'s
-`TypeError` for non-buffers.
+A bytes-like haystack (bytearray, memoryview, array, mmap, ...) of a one-shot
+call is borrowed the same way. `extract_hay` exports its `Py_buffer` (`Export`,
+a `PyBUF_SIMPLE` request) and keeps it in `HayKeep::Buffer` until the call
+returns, so an exporter that honors exports (`ctypes.resize` does not) cannot be
+resized or freed while a scan runs: CPython raises `BufferError` on a resize
+meanwhile, as in `re`. A C-contiguous export is read where it lies; anything
+else (a strided memoryview, which `re` rejects) takes the old `bytes(obj)` copy,
+which also raises `re`'s `TypeError` for non-buffers.
 
 The export stops a resize, not a write, so the GIL rule differs from
 `str` and `bytes`: `HayKeep::detachable` is true for `str`, `bytes`,
