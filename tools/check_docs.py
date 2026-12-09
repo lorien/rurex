@@ -55,7 +55,7 @@ AUTOLINK = re.compile(r"<https?://[^>]*>")
 BARE_URL = re.compile(r"https?://\S+")
 
 LINK = re.compile(r"\[[^\]]*\]\(([^)#]+)(#[^)]*)?\)")
-ADR_INDEX_LINK = re.compile(r"\]\((adr/\d{4}-[^)#]+\.md)(?:#[^)]*)?\)")
+ADR_INDEX_NAME = re.compile(r"adr/\d{4}-[^)#]+\.md$")
 
 FENCE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 HEADING = re.compile(r"#{1,6}(?:[ \t]|$)")
@@ -279,8 +279,16 @@ def adr_records(adr_dir=ADR_DIR):
 def adr_findings(index_text, records):
     """Findings for `(number, name, text)` records and the index text."""
     findings = []
+    linked = set()
+    listed = {}
+    for match in LINK.finditer(index_text):
+        target = match.group(1).strip().removeprefix("./")
+        if not ADR_INDEX_NAME.match(target):
+            continue
+        linked.add(target)
+        listed[target] = listed.get(target, 0) + 1
     for number, name, _ in records:
-        if name not in index_text:
+        if f"adr/{name}" not in linked:
             findings.append(f"spec/docs/adr/{name}: not listed in spec/docs/index.md")
     numbers = [number for number, _, _ in records]
     expected = list(range(numbers[-1] + 1)) if numbers else []
@@ -290,18 +298,16 @@ def adr_findings(index_text, records):
     by_number = {}
     for number, name, _ in records:
         by_number.setdefault(number, []).append(name)
+    duplicated = set()
     for number in sorted(by_number):
         names = sorted(by_number[number])
         if len(names) > 1:
+            duplicated.add(number)
             findings.append(
                 f"spec/docs/adr: ADR-{number:04d} is used by {', '.join(names)}; "
                 "numbers must be unique"
             )
 
-    listed = {}
-    for match in ADR_INDEX_LINK.finditer(index_text):
-        target = match.group(1)
-        listed[target] = listed.get(target, 0) + 1
     for target in sorted(listed):
         if listed[target] > 1:
             findings.append(
@@ -311,12 +317,16 @@ def adr_findings(index_text, records):
     status = {}
     body = {}
     for number, _, text in records:
+        if number in duplicated:
+            continue
         status[number] = status_paragraph(text)
         body[number] = INLINE_CODE.sub("", without_fenced_code(text))
 
     for number, text in body.items():
         for match in ADR_ACTIVE.finditer(text):
             cited = int(match.group(1))
+            if cited in duplicated:
+                continue
             if cited != number and f"ADR-{number:04d}" not in status.get(cited, ""):
                 findings.append(
                     f"spec/docs/adr: ADR-{number:04d} revises or supersedes "
@@ -324,6 +334,8 @@ def adr_findings(index_text, records):
                 )
         for match in ADR_PASSIVE.finditer(text):
             successor = int(match.group(1))
+            if successor in duplicated:
+                continue
             if successor != number and f"ADR-{successor:04d}" not in status.get(number, ""):
                 findings.append(
                     f"spec/docs/adr: ADR-{number:04d} says it was revised by "

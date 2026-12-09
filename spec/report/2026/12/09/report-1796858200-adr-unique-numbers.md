@@ -6,19 +6,28 @@
   same `ADR-NNNN` number, naming both files, and reports an
   `spec/docs/index.md` ADR link listed more than once. The ADR bullet in
   the module docstring and the success line say numbers are unique.
-- `tests/test_check_docs.py` gains two tests: duplicate record numbers and
-  a duplicate index link. The suite is 41 tests, up from 39.
+- `tests/test_check_docs.py` gains four tests: duplicate record numbers,
+  duplicate index links, link-based listing, and duplicate numbers without
+  extra revision findings. The suite is 43 tests, up from 39.
 - `spec/skills/adr_tracking.md` states that a number collision between
   open branches is a merge defect: renumber one record, rename its file,
   update the index, and rewrite every `ADR-NNNN` reference before or in
   the merge commit.
+- Review follow-up: index links are parsed with the checker's existing
+  `LINK` regex and normalized with `removeprefix("./")`, so `./adr/`
+  duplicates are caught. Listing is link-based, so a prose mention no
+  longer satisfies "listed once". Revision and supersession loops skip
+  duplicated numbers, so a collision does not also emit a misleading
+  revision finding from one of the two records.
 - No ADR was added: this changes how existing records are checked.
 
 ### Docs checked
 
 - `tools/check_docs.py:278` — the ADR check — re-read against
-  `tests/test_check_docs.py` and exercised with a synthetic two-record
-  collision; `pytest tests/test_check_docs.py -q` gives 41 passed.
+  `tests/test_check_docs.py` and exercised with synthetic collisions,
+  `./adr/` links, prose-only mentions, and a duplicate number with a
+  supersession claim; `pytest tests/test_check_docs.py -q` gives 43
+  passed.
 - `spec/skills/adr_tracking.md:18` — the new uniqueness and merge rule —
   re-read against the checker's duplicate-number and duplicate-index
   findings; the two tests pin both messages.
@@ -49,6 +58,7 @@
   has every number from 0000 to the maximum. The uniqueness check is
   separate and its tests use synthetic records, like the other pure
   finding functions.
-- Duplicate index links are checked from Markdown link targets, not by
-  substring presence, so a stale extra entry added during conflict
-  resolution is reported.
+- Duplicate index links and listing are checked from Markdown link
+  targets, not by substring presence, so a stale extra entry or a prose
+  mention misread as a catalog entry is reported. One link parser serves
+  both this check and the link-resolution check.

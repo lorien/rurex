@@ -187,15 +187,19 @@ def adr_text(number, status="accepted", body=""):
     return f"# ADR {number}\n\nDate: 2026-12-09\nStatus: {status}\n\n## Context\n\n{body}\n"
 
 
+def index(*names):
+    return " ".join(f"[a](adr/{name})" for name in names)
+
+
 def test_adr_findings_wants_every_record_in_the_index():
     records = [(0, "0000-a.md", adr_text(0)), (1, "0001-b.md", adr_text(1))]
-    findings = check_docs.adr_findings("0000-a.md only", records)
+    findings = check_docs.adr_findings(index("0000-a.md"), records)
     assert findings == ["spec/docs/adr/0001-b.md: not listed in spec/docs/index.md"]
 
 
 def test_adr_findings_wants_contiguous_numbering():
     records = [(0, "0000-a.md", adr_text(0)), (2, "0002-c.md", adr_text(2))]
-    findings = check_docs.adr_findings("0000-a.md 0002-c.md", records)
+    findings = check_docs.adr_findings(index("0000-a.md", "0002-c.md"), records)
     assert findings == ["spec/docs/adr: numbering gap at ADR-0001"]
 
 
@@ -205,8 +209,10 @@ def test_adr_findings_rejects_duplicate_numbers():
         (1, "0001-b.md", adr_text(1)),
         (1, "0001-c.md", adr_text(1)),
     ]
-    index = "0000-a.md 0001-b.md 0001-c.md"
-    assert check_docs.adr_findings(index, records) == [
+    findings = check_docs.adr_findings(
+        index("0000-a.md", "0001-b.md", "0001-c.md"), records
+    )
+    assert findings == [
         "spec/docs/adr: ADR-0001 is used by 0001-b.md, 0001-c.md; "
         "numbers must be unique"
     ]
@@ -214,9 +220,35 @@ def test_adr_findings_rejects_duplicate_numbers():
 
 def test_adr_findings_rejects_a_duplicate_index_entry():
     records = [(0, "0000-a.md", adr_text(0))]
-    index = "[a](adr/0000-a.md) [a](adr/0000-a.md)"
-    assert check_docs.adr_findings(index, records) == [
+    text = "[a](./adr/0000-a.md) [a](./adr/0000-a.md)"
+    assert check_docs.adr_findings(text, records) == [
         "spec/docs/index.md: adr/0000-a.md listed 2 times"
+    ]
+
+
+def test_adr_findings_requires_a_linked_index_entry():
+    records = [(0, "0000-a.md", adr_text(0))]
+    assert check_docs.adr_findings("see 0000-a.md", records) == [
+        "spec/docs/adr/0000-a.md: not listed in spec/docs/index.md"
+    ]
+
+
+def test_adr_findings_does_not_add_revision_findings_for_duplicates():
+    records = [
+        (0, "0000-a.md", adr_text(0)),
+        (1, "0001-b.md", adr_text(1)),
+        (
+            1,
+            "0001-c.md",
+            adr_text(1, body="This record supersedes ADR-0000."),
+        ),
+    ]
+    findings = check_docs.adr_findings(
+        index("0000-a.md", "0001-b.md", "0001-c.md"), records
+    )
+    assert findings == [
+        "spec/docs/adr: ADR-0001 is used by 0001-b.md, 0001-c.md; "
+        "numbers must be unique"
     ]
 
 
@@ -226,7 +258,9 @@ def test_adr_findings_wants_the_old_status_annotated():
         (1, "0001-b.md", adr_text(1)),
         (2, "0002-c.md", adr_text(2, body="This record supersedes ADR-0001.")),
     ]
-    findings = check_docs.adr_findings("0000-a.md 0001-b.md 0002-c.md", records)
+    findings = check_docs.adr_findings(
+        index("0000-a.md", "0001-b.md", "0002-c.md"), records
+    )
     assert findings == [
         "spec/docs/adr: ADR-0002 revises or supersedes ADR-0001, whose "
         "Status: paragraph does not name it"
@@ -239,7 +273,12 @@ def test_adr_findings_accepts_a_wrapped_status_paragraph():
         (1, "0001-b.md", adr_text(1, status="accepted (superseded by\nADR-0002)")),
         (2, "0002-c.md", adr_text(2, body="This record supersedes ADR-0001.")),
     ]
-    assert check_docs.adr_findings("0000-a.md 0001-b.md 0002-c.md", records) == []
+    assert (
+        check_docs.adr_findings(
+            index("0000-a.md", "0001-b.md", "0002-c.md"), records
+        )
+        == []
+    )
 
 
 def test_adr_findings_reads_both_directions():
@@ -248,7 +287,9 @@ def test_adr_findings_reads_both_directions():
         (1, "0001-b.md", adr_text(1, body="Its timing was revised by ADR-0002.")),
         (2, "0002-c.md", adr_text(2)),
     ]
-    findings = check_docs.adr_findings("0000-a.md 0001-b.md 0002-c.md", records)
+    findings = check_docs.adr_findings(
+        index("0000-a.md", "0001-b.md", "0002-c.md"), records
+    )
     assert findings == [
         "spec/docs/adr: ADR-0001 says it was revised by ADR-0002 but its "
         "Status: paragraph does not say so"
@@ -337,9 +378,9 @@ def test_check_adrs_reports_a_file_that_is_not_a_record(tmp_path):
     adr_dir.mkdir()
     (adr_dir / "0000-format.md").write_text(adr_text(0))
     (adr_dir / "README.md").write_text("# notes\n")
-    index = tmp_path / "index.md"
-    index.write_text("0000-format.md\n")
-    findings = check_docs.check_adrs(adr_dir, index)
+    index_path = tmp_path / "index.md"
+    index_path.write_text(index("0000-format.md") + "\n")
+    findings = check_docs.check_adrs(adr_dir, index_path)
     assert findings == ["README.md: not an ADR record (expected NNNN-name.md)"]
 
 
