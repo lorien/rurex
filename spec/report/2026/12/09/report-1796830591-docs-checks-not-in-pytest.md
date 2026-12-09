@@ -53,11 +53,13 @@ extension on every supported Python.
 ### Future-task notes
 
 - [open] A contributor who runs only `pytest` will not see documentation
-  problems; `make check` is the documented entry point, and the `docs` job
-  gates the PR, so the omission is visible where it matters.
-- [open] The checker's unit tests still exercise every check against
-  synthetic input, but nothing in `pytest` proves the *repository* is
-  clean. That is deliberate now, and the comment in the test file says so.
+  problems, because `make check` is the documented entry point and the
+  `docs` job gates the PR. Decide whether `pytest` should warn (not fail)
+  when it runs on a tree that `docs-check` would reject.
+- The checker's unit tests still exercise every check against synthetic
+  input, and nothing in `pytest` proves the *repository* is clean. That is
+  deliberate: the tree-wide run is `make docs-check` and the `docs` job,
+  and the comment in the test file says so.
 
 ### Tooling/process
 
