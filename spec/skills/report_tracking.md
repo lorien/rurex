@@ -19,6 +19,11 @@ First line of report must be `## Report on task: <title>`.
 The report opens with what was done, then the suggestions:
 
 - `### Done` — a brief list of things done during the work on the task.
+- `### Docs checked` — one line per document the change touched, in the
+  form `path:line — claim — how verified` (the search, the code read, the
+  command, the test). Required when the change touches `spec/docs/`:
+  `tools/check_docs.py` fails a change that edits `spec/docs/` without a
+  report carrying this section. See `doc_sync.md`.
 - `### Spec/ADR amendments` — spec/doc/ADR changes suggested.
 - `### Future-task notes` — reminders for work that later tasks must do.
 - `### Tooling/process` — environment, toolchain, or workflow learnings.
@@ -30,10 +35,11 @@ Resolving an item is part of the resolving task, not a follow-up: when
 work addresses an `[open]` item or an owner decision settles a
 `[needs-decision]` item, update the source report's marker to `[acted]`
 (append a one-line note naming the resolution) in the **same commit**
-as the resolving work. The report file is the only place a status
-lives; resolving a task's own report is not enough — the originating
-report must be marked too. This is mandatory and is verified before the
-final commit (see `work.md`): the set reported by
+as the resolving work. Reports and GitHub issues are both trackers: a
+marker is one place a status lives and an issue is another, so the grep
+below covers the report side only. Resolving a task's own report is not
+enough — the originating report must be marked too. This is mandatory and
+is verified before the final commit (see `work.md`): the set reported by
 `grep -rn "\[open\]|\[needs-decision\]" spec/report/` must contain only
 items that are genuinely still open or undecided.
 

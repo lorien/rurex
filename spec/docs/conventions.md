@@ -17,6 +17,23 @@
   rule: reports quote archived task text, and vendored files are not ours
   to reflow.
 
+## Claims
+
+A document states what is true; a claim it cannot back is a defect.
+
+- An absolute ("never", "every", "only", "first") names the set it
+  ranges over, or the place where that set is enumerated.
+- A number names the command that produced it, runnable from the repo.
+- "same as" and "unchanged" name the baseline and the date it was taken.
+- A claim about the method surface lists the entry points, and where each
+  dispatches.
+- A claim about behaviour names the code path (`file:function`), so a
+  reader can check it without searching.
+
+The procedure that applies these at the finish point is
+`spec/skills/doc_sync.md`; `tools/check_docs.py` enforces the part that
+can be checked mechanically.
+
 ## ADRs
 
 Decisions with real alternatives get a numbered record in

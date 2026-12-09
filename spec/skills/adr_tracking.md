@@ -22,8 +22,14 @@ current highest record), name it `NNNN-short-title.md`, and place it in
 topical documents in the same change (documentation sync, see `work.md`).
 
 Supersession: a superseded or revised record keeps its number and notes
-the successor or date on its `Status:` line (e.g. "accepted (superseded
-by ADR-NNNN)") — records are never renumbered.
+the successor or date on its `Status:` paragraph (e.g. "accepted
+(superseded by ADR-NNNN)") — records are never renumbered. The annotation
+belongs to the *old* record and lands in the same commit as the new one,
+even when only one decision inside the old record changed. A `Status:`
+paragraph may wrap; it ends at the first blank line.
+`tools/check_docs.py` fails a record whose text says "revises" or
+"supersedes ADR-NNNN" while NNNN's `Status:` paragraph does not name it
+back, and the other way round for "revised by".
 
 ## Referencing
 
