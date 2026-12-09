@@ -70,10 +70,14 @@ clippy:
 rust-test:
 	cargo test
 
-# The markdown wrap rule (spec/docs/conventions.md). Stdlib only, so it
-# needs no venv; it runs right after `fmt`, before the builds.
+# The documentation checks (spec/docs/conventions.md, spec/skills/doc_sync.md):
+# wrap, links, ADR index and annotations, counts, and the report's
+# `Docs checked` section against BASE. Stdlib only, so it needs no venv; it
+# runs right after `fmt`, before the builds. `BASE` is skipped when the ref
+# is absent (a fresh clone without the remote branch).
+BASE ?= origin/main
 docs-check:
-	python3 tools/check_docs.py
+	python3 tools/check_docs.py --base $(BASE)
 
 check: fmt docs-check clippy rust-test test-all
 

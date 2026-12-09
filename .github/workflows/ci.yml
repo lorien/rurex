@@ -38,13 +38,21 @@ jobs:
           PYO3_PYTHON: python3
 
   docs:
-    # The markdown wrap rule (spec/docs/conventions.md). Standard-library
-    # Python only, so there is nothing to install and a wrap failure is
-    # named instead of hiding inside another job's log.
+    # The documentation checks (spec/docs/conventions.md, spec/skills/doc_sync.md):
+    # wrap, links, ADR index and annotations, counts, and the report's
+    # `Docs checked` section against the base branch. Standard-library Python
+    # only, so there is nothing to install and a failure is named instead of
+    # hiding inside another job's log.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: python3 tools/check_docs.py
+        with:
+          fetch-depth: 0
+      - name: Fetch the base branch for the report check
+        run: |
+          base="${{ github.base_ref || 'main' }}"
+          git fetch --no-tags origin "$base:refs/remotes/origin/$base"
+      - run: python3 tools/check_docs.py --base "origin/${{ github.base_ref || 'main' }}"
 
   python:
     runs-on: ubuntu-latest
