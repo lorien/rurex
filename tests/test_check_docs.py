@@ -199,6 +199,27 @@ def test_adr_findings_wants_contiguous_numbering():
     assert findings == ["spec/docs/adr: numbering gap at ADR-0001"]
 
 
+def test_adr_findings_rejects_duplicate_numbers():
+    records = [
+        (0, "0000-a.md", adr_text(0)),
+        (1, "0001-b.md", adr_text(1)),
+        (1, "0001-c.md", adr_text(1)),
+    ]
+    index = "0000-a.md 0001-b.md 0001-c.md"
+    assert check_docs.adr_findings(index, records) == [
+        "spec/docs/adr: ADR-0001 is used by 0001-b.md, 0001-c.md; "
+        "numbers must be unique"
+    ]
+
+
+def test_adr_findings_rejects_a_duplicate_index_entry():
+    records = [(0, "0000-a.md", adr_text(0))]
+    index = "[a](adr/0000-a.md) [a](adr/0000-a.md)"
+    assert check_docs.adr_findings(index, records) == [
+        "spec/docs/index.md: adr/0000-a.md listed 2 times"
+    ]
+
+
 def test_adr_findings_wants_the_old_status_annotated():
     records = [
         (0, "0000-a.md", adr_text(0)),

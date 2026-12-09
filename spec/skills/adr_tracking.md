@@ -21,6 +21,12 @@ current highest record), name it `NNNN-short-title.md`, and place it in
 `spec/docs/adr/`. Do it in the same change as the decision, updating the
 topical documents in the same change (documentation sync, see `work.md`).
 
+Two open branches may pick the same number. That is a merge defect, not a
+permanent record: before or in the merge commit, renumber one record,
+rename its file, update `spec/docs/index.md`, and rewrite every
+`ADR-NNNN` reference in documents, code comments and reports.
+`tools/check_docs.py` fails duplicate numbers and duplicate index links.
+
 Supersession: a superseded or revised record keeps its number and notes
 the successor or date on its `Status:` paragraph (e.g. "accepted
 (superseded by ADR-NNNN)") — records are never renumbered. The annotation
