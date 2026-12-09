@@ -6,9 +6,9 @@ has never been scanned before. Each measured point is a **fresh
 interpreter process** that loads the corpus, pins its workers to
 distinct physical cores, runs a fixed CPU warm-up on a separate buffer,
 and then performs the single pass split across N barrier-started
-workers; there is no repeat scan. This is the extraction-bound regime (short texts,
-≈0.33 matches per post) — the opposite of the scan-bound workloads of
-[the main benchmark page](benchmarks.md), where rurex leads ×7–13
+workers; there is no repeat scan. This is the extraction-bound regime
+(short texts, ≈0.33 matches per post) — the opposite of the scan-bound
+workloads of [the main benchmark page](benchmarks.md), where rurex leads ×7–13
 single-threaded.
 
 ## Methodology

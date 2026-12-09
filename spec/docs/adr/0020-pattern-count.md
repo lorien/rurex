@@ -58,9 +58,10 @@ Measured on 200k Telegram posts, per-post wall cost of one worker
 | `findall` | 186 ns | 568–598 ns | 3.1× |
 | `re` `finditer` count (for reference) | 456 ns | 1298 ns | 2.85× |
 
-So `count` is 1.5× faster than `findall` at one worker and 2.3× at
-four, and 3.7–5.1× faster than the `re` spelling of the same task. It does not reach `is_match`'s scaling (1.05×), and neither of the two
-explanations tried holds: in one binary, `count` with the window
+So `count` is 1.5× faster than `findall` at one worker and 2.3× at four,
+and 3.7–5.1× faster than the `re` spelling of the same task. It does not
+reach `is_match`'s scaling (1.05×), and neither of the two explanations
+tried holds: in one binary, `count` with the window
 parameters (130.7 ns at one worker, 272.0 at four) and without them
 (131.8 / 265.9) are identical, and returning `bool` instead of `usize`
 (134.4 / 268.8) makes no difference. What does: a *single* `find_at`

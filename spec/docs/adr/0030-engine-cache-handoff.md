@@ -145,11 +145,12 @@ folded into one design (same machine, ns per call, GIL):
 
 The final code matches the E4 prototype within noise on every case,
 including free-threaded `is_match` at 1, 2 and 4 workers (40, 41 and 43
-ns against 41, 43 and 44 for HEAD). Four rotating patterns on one thread (uni4) are 8% slower than at HEAD
-(142 to 153 ns): the atomic take and put costs more than a thread-local
-pointer. One pattern is within 2 ns. With four free-threaded workers
-rotating over four shared patterns, five unpinned runs measured 570 to
-710 ns per call for the final code against 475 to 630 for HEAD (noisy):
+ns against 41, 43 and 44 for HEAD). Four rotating patterns on one thread
+(uni4) are 8% slower than at HEAD (142 to 153 ns): the atomic take and put
+costs more than a thread-local pointer. One pattern is within 2 ns. With
+four free-threaded workers rotating over four shared patterns, five
+unpinned runs measured 570 to 710 ns per call for the final code against
+475 to 630 for HEAD (noisy):
 a shared handoff has coherence traffic that a private clone does not,
 and E4 measured the same.
 

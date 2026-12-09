@@ -253,7 +253,8 @@ the class vocabulary barely matters.
 r"\d{3,4}"
 ```
 
-**Method:** `.findall(text)` — one call returns every match, as a list of strings.
+**Method:** `.findall(text)` — one call returns every match, as a list of
+strings.
 
 **Data example** (digits in word filler at 80/KB)
 
@@ -299,7 +300,8 @@ replaces character-converted strings.
 r"\d{3,4}"
 ```
 
-**Method:** `.findall(text)` — one call returns every match, as a list of strings.
+**Method:** `.findall(text)` — one call returns every match, as a list of
+strings.
 
 **Data example** (digits in word filler at 160/KB)
 

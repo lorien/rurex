@@ -96,11 +96,10 @@ three groups:
   object is a `Match` per match (ADR-0016); the rest is the per-call
   boundary.
 - **Unicode word boundaries on non-ASCII text** (2 points,
-  `all-russian` and `long-russian`): the engine itself is slower than `re` here — `rust/regex`
-  takes 6.08 ms against `re`'s
-  2.95 ms — because its fast DFA cannot handle a
-  Unicode-aware `\b` on non-ASCII bytes and falls back to a slower engine.
-  rurex adds its per-match objects on top (8.90 ms
+  `all-russian` and `long-russian`): the engine itself is slower than `re`
+  here — `rust/regex` takes 6.08 ms against `re`'s 2.95 ms — because its
+  fast DFA cannot handle a Unicode-aware `\b` on non-ASCII bytes and falls
+  back to a slower engine. rurex adds its per-match objects on top (8.90 ms
   total); its transcode of this 130 KB haystack is about 65 µs, under 1% of
   the call. Beating `re` there is not a binding task.
 - **Near parity scans** (4 points): within 15% of each other, with
@@ -185,10 +184,10 @@ benchmarks make that visible.
 
 ## Text mode versus byte mode, identical input
 
-`dictionary/search/english-15` runs in Unicode mode over an ASCII haystack, so the two
-representations are interchangeable for the match count. rurex's text
-path borrows ASCII strings instead of transcoding them, which is why the
-two modes are within a couple of percent here; what remains against the
+`dictionary/search/english-15` runs in Unicode mode over an ASCII haystack,
+so the two representations are interchangeable for the match count. rurex's
+text path borrows ASCII strings instead of transcoding them, which is why
+the two modes are within a couple of percent here; what remains against the
 Rust engine is the Python boundary.
 
 ![Text vs bytes](img/rebar_modes.png)

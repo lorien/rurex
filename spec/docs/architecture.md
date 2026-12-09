@@ -37,14 +37,15 @@ quantifiers are refused, and conditional groups are validated the way
 CPython validates them (their reference, name and branch count) so an
 invalid one reports `re`'s message and position instead of the engine's
 "unknown extension ?(" — the engine rejects every conditional, valid or
-not, so the scan only decides *which* error is reported. Those run on every pattern, accepted or not,
-because they reject constructs the engine would accept. The engine then
-builds the program, which parses the pattern itself — that is the
-compile path's only parse. The `regex-syntax` pass (the engine's own
-parser, under the same flag configuration) runs only when the engine
-rejects the pattern, so syntax errors still carry structured positions;
-`src/error.rs` turns them into `rurex.error` instances with the full
-`re.error` attribute set (`msg`, `pattern`, `pos`, `lineno`, `colno`).
+not, so the scan only decides *which* error is reported. Those run on every
+pattern, accepted or not, because they reject constructs the engine would
+accept. The engine then builds the program, which parses the pattern
+itself — that is the compile path's only parse. The `regex-syntax` pass
+(the engine's own parser, under the same flag configuration) runs only
+when the engine rejects the pattern, so syntax errors still carry
+structured positions; `src/error.rs` turns them into `rurex.error`
+instances with the full `re.error` attribute set (`msg`, `pattern`, `pos`,
+`lineno`, `colno`).
 A rejection that the validator accepts is an engine limit (compiled
 program too large) and maps to `rurex.error` with `None` positions.
 Parsing every accepted pattern twice is what made rurex 1.4–2.5× the
@@ -315,8 +316,9 @@ not `Ungil`; the scratch still comes from the calling thread's pool.
 
 A bytes-like haystack (bytearray, memoryview, array, mmap, ...) of a
 one-shot call is borrowed the same way. `extract_hay` exports its
-`Py_buffer` (`Export`, a `PyBUF_SIMPLE` request) and keeps it in `HayKeep::Buffer` until
-the call returns, so an exporter that honors exports (`ctypes.resize`
+`Py_buffer` (`Export`, a `PyBUF_SIMPLE` request) and keeps it in
+`HayKeep::Buffer` until the call returns, so an exporter that honors exports
+(`ctypes.resize`
 does not) cannot be resized or freed while a scan runs: CPython raises
 `BufferError` on a resize meanwhile, as in `re`. A C-contiguous export is
 read where it lies; anything else (a strided memoryview, which `re`

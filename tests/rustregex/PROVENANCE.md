@@ -4,8 +4,9 @@ Source: <https://github.com/rust-lang/regex>, directory `testdata/`,
 vendored verbatim.
 
 - Repository: rust-lang/regex
-- Tag: `1.13.1` (annotated tag object `7c28ee4dc4aef53571c96757f4825c51ac0c3d44`,
-  pointing at commit `2b527599eb9eea0dcc288c704584f242f26a5c61`)
+- Tag: `1.13.1` (annotated tag object
+  `7c28ee4dc4aef53571c96757f4825c51ac0c3d44`, pointing at commit
+  `2b527599eb9eea0dcc288c704584f242f26a5c61`)
 - Vendored: 2026-10-17
 - License: MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE` here)
 - Contents: 1,203 `[[test]]` cases across 23 TOML files + `fowler/`

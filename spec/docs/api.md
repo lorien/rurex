@@ -218,8 +218,8 @@ resize. Unlike `re`, which raises
 `memoryview(b"abcd")[::2]`), rurex accepts it and reads a copy of its
 bytes in C order. The abi3 fallback wheel (ADR-0005)
 copies every bytes-like input, because the stable ABI has no buffer
-access before Python 3.11. `finditer` and `scanner` copy once at creation — iteration
-sees a snapshot, so unlike `re` (which locks the buffer and raises
+access before Python 3.11. `finditer` and `scanner` copy once at creation —
+iteration sees a snapshot, so unlike `re` (which locks the buffer and raises
 `BufferError` on resize during iteration), mutation is simply invisible
 to the iterator.
 
