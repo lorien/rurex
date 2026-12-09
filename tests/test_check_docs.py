@@ -298,10 +298,13 @@ def test_report_findings_wants_a_new_report_not_an_edited_one(tmp_path):
     ]
 
 
-def test_report_findings_ignores_a_heading_inside_a_fence(tmp_path):
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_report_findings_ignores_a_heading_inside_a_fence(tmp_path, fence):
     report = tmp_path / "spec/report/2026/12/09/report-1-x.md"
     report.parent.mkdir(parents=True)
-    report.write_text("## Report on task: x\n\n```\n### Docs checked\n```\n")
+    report.write_text(
+        f"## Report on task: x\n\n{fence}\n### Docs checked\n{fence}\n"
+    )
     changed = ["spec/docs/api.md", "spec/report/2026/12/09/report-1-x.md"]
     assert check_docs.report_findings(changed, tmp_path, set(changed)) == [
         "spec/report/2026/12/09/report-1-x.md: no 'Docs checked' section (doc_sync.md)"

@@ -64,7 +64,6 @@ ADR_ACTIVE = re.compile(r"\b(?:revises|supersedes)\s+ADR-(\d{4})", re.I)
 ADR_PASSIVE = re.compile(
     r"\b(?:revised|superseded)\s+(?:in part\s+)?by\s+ADR-(\d{4})", re.I
 )
-FENCED_CODE = re.compile(r"```.*?```", re.S)
 INLINE_CODE = re.compile(r"`[^`]*`")
 DOCS_CHECKED = re.compile(r"(?m)^#{2,4} Docs checked\b")
 
@@ -138,6 +137,23 @@ def fence_closes(line, opener):
         return False
     fence = match.group("fence")
     return fence[0] == opener[0] and len(fence) >= opener[1]
+
+
+def without_fenced_code(text):
+    """Text with fenced blocks removed, using the same rules as the wrap check."""
+    out = []
+    fence = None
+    for line in text.splitlines():
+        if fence is not None:
+            if fence_closes(line, fence):
+                fence = None
+            continue
+        opener = fence_opener(line)
+        if opener is not None:
+            fence = opener
+            continue
+        out.append(line)
+    return "\n".join(out)
 
 
 def is_exempt(line, adr=False):
@@ -274,7 +290,7 @@ def adr_findings(index_text, records):
     body = {}
     for number, _, text in records:
         status[number] = status_paragraph(text)
-        body[number] = INLINE_CODE.sub("", FENCED_CODE.sub("", text))
+        body[number] = INLINE_CODE.sub("", without_fenced_code(text))
 
     for number, text in body.items():
         for match in ADR_ACTIVE.finditer(text):
@@ -393,7 +409,7 @@ def report_findings(changed, root, added):
         ]
     findings = []
     for name in reports:
-        text = FENCED_CODE.sub("", (root / name).read_text(encoding="utf-8"))
+        text = without_fenced_code((root / name).read_text(encoding="utf-8"))
         if not DOCS_CHECKED.search(text):
             findings.append(f"{name}: no 'Docs checked' section (doc_sync.md)")
     return findings
