@@ -167,12 +167,138 @@ def test_markdown_files_skips_out_of_scope_paths():
     )
 
 
+# --- links ---------------------------------------------------------------
+
+
+def test_link_findings_sees_a_missing_target(tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "there.md").write_text("x\n")
+    (tmp_path / "docs" / "here.md").write_text(
+        "[ok](there.md) [bad](../nowhere.md) [web](https://example.com)\n"
+    )
+    findings = check_docs.link_findings(tmp_path, ["docs/here.md"])
+    assert findings == ["docs/here.md: link target does not exist: ../nowhere.md"]
+
+
+# --- ADRs ----------------------------------------------------------------
+
+
+def adr_text(number, status="accepted", body=""):
+    return f"# ADR {number}\n\nDate: 2026-12-09\nStatus: {status}\n\n## Context\n\n{body}\n"
+
+
+def test_adr_findings_wants_every_record_in_the_index():
+    records = [(0, "0000-a.md", adr_text(0)), (1, "0001-b.md", adr_text(1))]
+    findings = check_docs.adr_findings("0000-a.md only", records)
+    assert findings == ["spec/docs/adr/0001-b.md: not listed in spec/docs/index.md"]
+
+
+def test_adr_findings_wants_contiguous_numbering():
+    records = [(0, "0000-a.md", adr_text(0)), (2, "0002-c.md", adr_text(2))]
+    findings = check_docs.adr_findings("0000-a.md 0002-c.md", records)
+    assert findings == ["spec/docs/adr: numbering gap at ADR-0001"]
+
+
+def test_adr_findings_wants_the_old_status_annotated():
+    records = [
+        (0, "0000-a.md", adr_text(0)),
+        (1, "0001-b.md", adr_text(1)),
+        (2, "0002-c.md", adr_text(2, body="This record supersedes ADR-0001.")),
+    ]
+    findings = check_docs.adr_findings("0000-a.md 0001-b.md 0002-c.md", records)
+    assert findings == [
+        "spec/docs/adr: ADR-0002 revises or supersedes ADR-0001, whose "
+        "Status: paragraph does not name it"
+    ]
+
+
+def test_adr_findings_accepts_a_wrapped_status_paragraph():
+    records = [
+        (0, "0000-a.md", adr_text(0)),
+        (1, "0001-b.md", adr_text(1, status="accepted (superseded by\nADR-0002)")),
+        (2, "0002-c.md", adr_text(2, body="This record supersedes ADR-0001.")),
+    ]
+    assert check_docs.adr_findings("0000-a.md 0001-b.md 0002-c.md", records) == []
+
+
+def test_adr_findings_reads_both_directions():
+    records = [
+        (0, "0000-a.md", adr_text(0)),
+        (1, "0001-b.md", adr_text(1, body="Its timing was revised by ADR-0002.")),
+        (2, "0002-c.md", adr_text(2)),
+    ]
+    findings = check_docs.adr_findings("0000-a.md 0001-b.md 0002-c.md", records)
+    assert findings == [
+        "spec/docs/adr: ADR-0001 says it was revised by ADR-0002 but its "
+        "Status: paragraph does not say so"
+    ]
+
+
+# --- counts --------------------------------------------------------------
+
+
+RELEASE = """
+  wheels:
+    strategy:
+      matrix:
+        include:
+          - { py: "3.10" }
+          - { py: "3.11" }
+  sdist:
+    runs-on: ubuntu-latest
+"""
+
+
+def test_count_findings_matches_wheels_plus_sdist():
+    assert check_docs.count_findings(RELEASE, "builds 3 artifacts") == []
+    assert check_docs.count_findings(RELEASE, "builds 4 artifacts") == [
+        "spec/docs/dev.md: claims 4 artifacts, release.yml builds 2 wheel(s) "
+        "+ 1 sdist(s) = 3"
+    ]
+    assert check_docs.count_findings(RELEASE, "no count here") == [
+        "spec/docs/dev.md: no 'builds N artifacts' sentence to check"
+    ]
+
+
+# --- report --------------------------------------------------------------
+
+
+def test_report_findings_ignores_a_change_that_leaves_spec_docs_alone(tmp_path):
+    assert check_docs.report_findings(["src/lib.rs"], tmp_path) == []
+
+
+def test_report_findings_wants_a_report_when_spec_docs_change(tmp_path):
+    findings = check_docs.report_findings(["spec/docs/api.md"], tmp_path)
+    assert findings == [
+        "spec/docs/ changed, but the change adds no report under "
+        "spec/report/: add one with a 'Docs checked' section (doc_sync.md)"
+    ]
+
+
+def test_report_findings_wants_the_docs_checked_section(tmp_path):
+    report = tmp_path / "spec/report/2026/12/09/report-1-x.md"
+    report.parent.mkdir(parents=True)
+    report.write_text("## Report on task: x\n\n### Done\n\n- y\n")
+    changed = ["spec/docs/api.md", "spec/report/2026/12/09/report-1-x.md"]
+    assert check_docs.report_findings(changed, tmp_path) == [
+        "spec/report/2026/12/09/report-1-x.md: no 'Docs checked' section (doc_sync.md)"
+    ]
+    report.write_text("## Report on task: x\n\n### Docs checked\n\n- api.md:12 — y — read\n")
+    assert check_docs.report_findings(changed, tmp_path) == []
+
+
+# --- the tree ------------------------------------------------------------
+
+
 def test_the_repository_passes_its_own_rule():
-    """The check runs against the tree, so the tree must be clean."""
+    """Every check runs against the tree, so the tree must be clean."""
     failures = []
     for path in check_docs.markdown_files():
         adr = path.parent.name == "adr"
         text = path.read_text(encoding="utf-8")
         for number, width, _ in check_docs.violations(text, adr=adr):
             failures.append(f"{path}:{number} ({width} columns)")
+    failures += check_docs.check_links()
+    failures += check_docs.check_adrs()
+    failures += check_docs.check_counts()
     assert not failures, "\n".join(failures)

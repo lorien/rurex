@@ -1,29 +1,36 @@
 #!/usr/bin/env python3
-"""Check that markdown prose wraps at 80 columns.
+"""Check the documentation rules that can be checked mechanically.
 
-The rule and its exemptions live in `spec/docs/conventions.md`; this
-script is the enforcement. It is a lint, not a formatter: it reports the
-lines that break the rule and never rewrites text, so it cannot fight a
+The rules live in `spec/docs/conventions.md` (width, claims) and in
+`spec/skills/` (`doc_sync.md`, `adr_tracking.md`, `report_tracking.md`).
+This script is the enforcement, and it is a lint, not a formatter: it
+reports what is wrong and never rewrites text, so it cannot fight a
 hand-formatted table or split a link.
 
-A line is exempt when any of these holds:
+Checks, all on by default:
 
-- it is inside fenced code, or inside an indented code block (a run of
-  lines indented four or more columns that starts after a blank line);
-- it is blank, an ATX heading, a table row, or an ADR `Status:` line;
-- its width without markdown link and image targets, or bare URLs, is at
-  most the limit: a URL cannot be wrapped, so it does not count;
-- it has no space in its first `limit` columns (one unbreakable token).
+- **wrap**: prose wraps at 80 columns. Exempt: fenced code, indented code
+  blocks (a run of lines indented four or more columns that starts after a
+  blank line), table rows, ATX headings, an ADR `Status:` line, a link or
+  image target, and a line with no space in its first 80 columns.
+  `spec/report/` is out of scope: reports quote archived task text.
+- **links**: relative markdown links resolve.
+- **adrs**: every record is listed in `spec/docs/index.md`, numbering is
+  contiguous from 0000, and a record that says "revises"/"supersedes
+  ADR-NNNN" is named back in NNNN's `Status:` paragraph (and the other way
+  round for "revised by").
+- **counts**: the artifact count in `spec/docs/dev.md` matches the release
+  workflow's matrix rows plus its sdist jobs.
+- **report**, only with `--base`: a change that touches `spec/docs/` adds a
+  report whose `Docs checked` section records what was verified.
 
 Fences follow CommonMark: an opener is indented at most three spaces and
 carries three or more backticks or tildes (a backtick fence's info string
 may not contain a backtick); a closer is the same character, at least as
 long as the opener, with nothing but whitespace after it. A line indented
-four or more columns is never a fence, which is what keeps an indented
-code block from swallowing the prose after it.
+four or more columns is never a fence.
 
-`spec/report/` is out of scope: reports are session logs that quote
-archived task text. Vendored directories are out of scope too.
+Vendored directories are out of scope for every check.
 """
 
 import argparse
@@ -32,24 +39,71 @@ import re
 import subprocess
 import sys
 
-LIMIT = 80
+REPO = pathlib.Path(__file__).resolve().parent.parent
 
-# Prefixes whose markdown is not subject to the rule.
-EXCLUDED = ("spec/report/",)
+LIMIT = 80
+ADR_DIR = REPO / "spec/docs/adr"
+ADR_INDEX = REPO / "spec/docs/index.md"
+DEV_DOC = REPO / "spec/docs/dev.md"
+RELEASE_WORKFLOW = REPO / ".github/workflows/release.yml"
+
+# Wrapped only for the prose rule; every other check sees reports too.
+WRAP_EXCLUDED = ("spec/report/",)
 
 LINK_TARGET = re.compile(r"\]\([^)]*\)")
 AUTOLINK = re.compile(r"<https?://[^>]*>")
 BARE_URL = re.compile(r"https?://\S+")
 
-# CommonMark fences: at most three spaces of indent, three or more of one
-# character, then an optional info string.
+LINK = re.compile(r"\[[^\]]*\]\(([^)#]+)(#[^)]*)?\)")
+
 FENCE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
-# An ATX heading needs a space (or the end of the line) after one to six
-# hashes; `#1` is a paragraph.
 HEADING = re.compile(r"#{1,6}(?:[ \t]|$)")
-# A table row has at least two pipes; a paragraph that starts with one pipe
-# is not a row.
 TABLE_ROW = re.compile(r"\|.*\|")
+
+ADR_ACTIVE = re.compile(r"\b(?:revises|supersedes)\s+ADR-(\d{4})", re.I)
+ADR_PASSIVE = re.compile(
+    r"\b(?:revised|superseded)\s+(?:in part\s+)?by\s+ADR-(\d{4})", re.I
+)
+FENCED_CODE = re.compile(r"```.*?```", re.S)
+INLINE_CODE = re.compile(r"`[^`]*`")
+DOCS_CHECKED = re.compile(r"(?m)^#{2,4} Docs checked\b")
+
+
+# --- shared markdown walking ---------------------------------------------
+
+
+def is_vendored(name):
+    return "vendor" in name.split("/")[:-1]
+
+
+def tracked_markdown():
+    """Every tracked markdown file that is ours to check."""
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "*.md"],
+        check=True,
+        capture_output=True,
+        text=True,
+        cwd=REPO,
+    ).stdout
+    for name in listed.split("\0"):
+        if not name or is_vendored(name):
+            continue
+        yield name
+
+
+def is_excluded(name):
+    """True when the markdown at `name` is outside the prose rule."""
+    return name.startswith(WRAP_EXCLUDED) or is_vendored(name)
+
+
+def markdown_files():
+    """Tracked markdown files the prose rule applies to."""
+    for name in tracked_markdown():
+        if not is_excluded(name):
+            yield pathlib.Path(REPO / name)
+
+
+# --- wrap ----------------------------------------------------------------
 
 
 def measured_width(line):
@@ -87,7 +141,7 @@ def fence_closes(line, opener):
 
 
 def is_exempt(line, adr=False):
-    """True when the rule does not apply to this line at all."""
+    """True when the prose rule does not apply to this line at all."""
     stripped = line.lstrip()
     if not stripped:
         return True
@@ -135,25 +189,185 @@ def violations(text, limit=LIMIT, adr=False):
     return out
 
 
-def is_excluded(name):
-    """True when the markdown at `name` is outside the rule."""
-    if name.startswith(EXCLUDED):
-        return True
-    return "vendor" in name.split("/")[:-1]
+def check_wrap(limit=LIMIT):
+    findings = []
+    for path in markdown_files():
+        name = path.relative_to(REPO).as_posix()
+        adr = path.parent.name == "adr"
+        for number, width, _ in violations(path.read_text(encoding="utf-8"), limit, adr=adr):
+            findings.append(f"{name}:{number}:{limit + 1}: {width} columns")
+    return findings
 
 
-def markdown_files():
-    """Tracked markdown files the rule applies to."""
-    listed = subprocess.run(
-        ["git", "ls-files", "-z", "*.md"],
-        check=True,
+# --- links ---------------------------------------------------------------
+
+
+def link_findings(root, names):
+    """Relative links in `names` (relative to `root`) that do not resolve."""
+    findings = []
+    for name in names:
+        path = root / name
+        for match in LINK.finditer(path.read_text(encoding="utf-8")):
+            target = match.group(1).strip()
+            if not target or target.startswith(("http://", "https://", "mailto:")):
+                continue
+            if not (path.parent / target).exists():
+                findings.append(f"{name}: link target does not exist: {target}")
+    return findings
+
+
+def check_links():
+    return link_findings(REPO, list(tracked_markdown()))
+
+
+# --- ADRs ----------------------------------------------------------------
+
+
+def status_paragraph(text):
+    """The `Status:` paragraph of an ADR: from `Status:` to the next blank."""
+    out = []
+    collecting = False
+    for line in text.splitlines():
+        if line.startswith("Status:"):
+            collecting = True
+        elif collecting and not line.strip():
+            break
+        if collecting:
+            out.append(line)
+    return "\n".join(out)
+
+
+def adr_records():
+    """(number, path) for every ADR, ordered."""
+    records = []
+    for path in sorted(ADR_DIR.glob("*.md")):
+        records.append((int(path.name[:4]), path))
+    return records
+
+
+def adr_findings(index_text, records):
+    """Findings for `(number, name, text)` records and the index text."""
+    findings = []
+    for number, name, _ in records:
+        if name not in index_text:
+            findings.append(f"spec/docs/adr/{name}: not listed in spec/docs/index.md")
+    numbers = [number for number, _, _ in records]
+    expected = list(range(numbers[-1] + 1)) if numbers else []
+    for missing in sorted(set(expected) - set(numbers)):
+        findings.append(f"spec/docs/adr: numbering gap at ADR-{missing:04d}")
+
+    status = {}
+    body = {}
+    for number, _, text in records:
+        status[number] = status_paragraph(text)
+        body[number] = INLINE_CODE.sub("", FENCED_CODE.sub("", text))
+
+    for number, text in body.items():
+        for match in ADR_ACTIVE.finditer(text):
+            cited = int(match.group(1))
+            if cited != number and f"ADR-{number:04d}" not in status.get(cited, ""):
+                findings.append(
+                    f"spec/docs/adr: ADR-{number:04d} revises or supersedes "
+                    f"ADR-{cited:04d}, whose Status: paragraph does not name it"
+                )
+        for match in ADR_PASSIVE.finditer(text):
+            successor = int(match.group(1))
+            if successor != number and f"ADR-{successor:04d}" not in status.get(number, ""):
+                findings.append(
+                    f"spec/docs/adr: ADR-{number:04d} says it was revised by "
+                    f"ADR-{successor:04d} but its Status: paragraph does not say so"
+                )
+    return findings
+
+
+def check_adrs():
+    records = [(number, path.name, path.read_text(encoding="utf-8")) for number, path in adr_records()]
+    return adr_findings(ADR_INDEX.read_text(encoding="utf-8"), records)
+
+
+# --- counts --------------------------------------------------------------
+
+
+def count_findings(release, dev):
+    """The artifact count in `dev` against the matrix in `release`."""
+    wheels = len(re.findall(r"- \{ py:", release))
+    sdists = len(re.findall(r"(?m)^  sdist:$", release))
+    total = wheels + sdists
+    match = re.search(r"builds (\d+) artifacts", dev)
+    if not match:
+        return ["spec/docs/dev.md: no 'builds N artifacts' sentence to check"]
+    claimed = int(match.group(1))
+    if claimed != total:
+        return [
+            f"spec/docs/dev.md: claims {claimed} artifacts, release.yml builds "
+            f"{wheels} wheel(s) + {sdists} sdist(s) = {total}"
+        ]
+    return []
+
+
+def check_counts():
+    return count_findings(
+        RELEASE_WORKFLOW.read_text(encoding="utf-8"),
+        DEV_DOC.read_text(encoding="utf-8"),
+    )
+
+
+# --- report --------------------------------------------------------------
+
+
+def _git_lines(args):
+    out = subprocess.run(
+        ["git", *args], check=True, capture_output=True, text=True, cwd=REPO
+    ).stdout
+    return [line for line in out.splitlines() if line]
+
+
+def check_report(base):
+    """A change touching spec/docs/ must record what was checked."""
+    if not base:
+        return []
+    resolved = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
         capture_output=True,
         text=True,
-    ).stdout
-    for name in listed.split("\0"):
-        if not name or is_excluded(name):
-            continue
-        yield pathlib.Path(name)
+        cwd=REPO,
+    )
+    if resolved.returncode != 0:
+        print(f"note: base {base!r} not found; skipping the report check")
+        return []
+    changed = set(_git_lines(["diff", "--name-only", f"{base}...HEAD"]))
+    # A report is usually written before it is committed, and `make check`
+    # runs before the commit, so the working tree counts too.
+    changed |= set(_git_lines(["diff", "--name-only"]))
+    changed |= set(_git_lines(["diff", "--name-only", "--cached"]))
+    changed |= set(_git_lines(["ls-files", "--others", "--exclude-standard"]))
+    if not any(name.startswith("spec/docs/") for name in changed):
+        return []
+    return report_findings(changed, REPO)
+
+
+def report_findings(changed, root):
+    """Findings for a change list, given a tree to read reports from."""
+    if not any(name.startswith("spec/docs/") for name in changed):
+        return []
+    reports = [
+        name
+        for name in changed
+        if name.startswith("spec/report/") and name.endswith(".md") and (root / name).exists()
+    ]
+    if not reports:
+        return [
+            "spec/docs/ changed, but the change adds no report under "
+            "spec/report/: add one with a 'Docs checked' section (doc_sync.md)"
+        ]
+    findings = []
+    for name in reports:
+        if not DOCS_CHECKED.search((root / name).read_text(encoding="utf-8")):
+            findings.append(f"{name}: no 'Docs checked' section (doc_sync.md)")
+    return findings
+
+
+# --- main ----------------------------------------------------------------
 
 
 def main(argv=None):
@@ -161,24 +375,33 @@ def main(argv=None):
     parser.add_argument(
         "--limit", type=int, default=LIMIT, help=f"column limit (default {LIMIT})"
     )
+    parser.add_argument(
+        "--base",
+        default=None,
+        help="git ref to diff against for the report check (skipped without it)",
+    )
     args = parser.parse_args(argv)
 
-    findings = []
-    files = 0
-    for path in markdown_files():
-        files += 1
-        text = path.read_text(encoding="utf-8")
-        adr = path.parent.name == "adr"
-        for number, width, line in violations(text, args.limit, adr=adr):
-            findings.append(f"{path}:{number}:{args.limit + 1}: {width} columns")
-    if findings:
-        print("\n".join(findings))
-        print(
-            f"\n{len(findings)} line(s) over {args.limit} columns; "
-            "wrap the prose or see spec/docs/conventions.md"
-        )
+    groups = [
+        ("wrap", check_wrap(args.limit)),
+        ("links", check_links()),
+        ("adrs", check_adrs()),
+        ("counts", check_counts()),
+        ("report", check_report(args.base)),
+    ]
+    failed = False
+    for label, findings in groups:
+        for finding in findings:
+            print(f"{label}: {finding}")
+            failed = True
+    if failed:
+        print("\nsee spec/docs/conventions.md and spec/skills/doc_sync.md")
         return 1
-    print(f"ok: {files} markdown files, no prose line over {args.limit} columns")
+    files = sum(1 for _ in markdown_files())
+    print(
+        f"ok: {files} markdown files wrapped at {args.limit}, links resolve, "
+        "ADRs indexed and annotated, counts match"
+    )
     return 0
 
 
