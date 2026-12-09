@@ -60,7 +60,9 @@ skip becomes a failure. CI and `make test-all` set it. Do not add
    relative links, the ADR index and its annotations, and the artifact
    count in `dev.md`. Once the report exists, `make docs-report` adds the
    gate that the change's report carries a `Docs checked` section (see
-   `skills/doc_sync.md`).
+   `skills/doc_sync.md`). This is the only place the tree is checked:
+   `pytest` keeps the unit tests for the checker and never reads the
+   repository, so an interpreter cell cannot fail for a document.
 5. `python -c "import rurex"` — imports cleanly in a fresh interpreter.
 6. No hard-coded credentials anywhere in the change.
 7. If the work publishes benchmark numbers: they were measured on the

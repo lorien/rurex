@@ -323,17 +323,8 @@ def test_check_adrs_reports_a_file_that_is_not_a_record(tmp_path):
 
 
 # --- the tree ------------------------------------------------------------
-
-
-def test_the_repository_passes_its_own_rule():
-    """Every check runs against the tree, so the tree must be clean."""
-    failures = []
-    for path in check_docs.markdown_files():
-        adr = path.parent.name == "adr"
-        text = path.read_text(encoding="utf-8")
-        for number, width, _ in check_docs.violations(text, adr=adr):
-            failures.append(f"{path}:{number} ({width} columns)")
-    failures += check_docs.check_links()
-    failures += check_docs.check_adrs()
-    failures += check_docs.check_counts()
-    assert not failures, "\n".join(failures)
+#
+# The tree-wide run is deliberately not a pytest test: every interpreter cell
+# runs `pytest tests/`, so a document with a long line would fail eight cells
+# and report the same finding nine times. `make docs-check` runs it locally
+# and the CI `docs` job runs it once.
