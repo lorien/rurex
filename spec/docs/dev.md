@@ -313,6 +313,12 @@ the other document's file.
   environment.
 - Pushing: `git push -u origin main`. Every push and PR to `main`
   runs CI (`.github/workflows/ci.yml`).
+- macOS arm64 is a separate workflow (`.github/workflows/macos.yml`,
+  ADR-0037) on a code push to `main`, a release tag, or dispatch: it is
+  portability coverage for the source install, not a wheel platform and
+  not a PR gate. A job cancelled before its first step is a capacity
+  miss; `.github/workflows/macos-retry.yml` re-runs it. `release.yml`
+  stays manylinux-only.
 - Watching runs: `gh run watch` or
   https://github.com/lorien/rurex/actions
 

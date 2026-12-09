@@ -88,6 +88,18 @@ keywords and classifiers, and run the suite again: that is the
 configuration users install (issue #4). Runs and logs:
 https://github.com/lorien/rurex/actions
 
+macOS arm64 runs in its own workflow (`.github/workflows/macos.yml`), on
+a push to `main` that touches `src/`, `tests/` or a build file, on a
+release tag, and on `workflow_dispatch`; never on a pull request. A
+hosted arm64 macOS job that cannot acquire a runner within about 15
+minutes is cancelled before its first step, so a per-PR cell would be red
+at random (ADR-0037). The workflow runs the `rust` steps above plus the
+3.10, 3.13 and 3.14t cells of the `python` job, and 3.13 also builds the
+release wheel. It tests the source install `README.md` documents, since
+no macOS wheel ships. `.github/workflows/macos-retry.yml` re-runs the
+failed jobs when every non-successful job was cancelled, and leaves a
+real failure alone.
+
 ## Oracle guard: never share a process with the `re` shim
 
 `tests/cpython/conftest.py` replaces `sys.modules["re"]` with rurex

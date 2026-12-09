@@ -164,6 +164,11 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   cache's per-thread front reuses its key buffer so alternating patterns
   allocate nothing, and parsed replacement templates are cached per
   pattern.
+- [adr/0037-macos-in-ci.md](adr/0037-macos-in-ci.md) —
+  macOS arm64 runs in its own workflow when code lands on `main`, on a
+  release tag, or on dispatch, and a run whose jobs were cancelled before
+  starting is re-run automatically, because an in-PR macOS cell would be
+  red at random; the wheel matrix stays manylinux.
 
 Workflow files (report/ADR lifecycle, session workflow) live in
 `spec/skills/`.
