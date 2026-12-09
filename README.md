@@ -1,6 +1,7 @@
 # rurex — faster, linear-time regular expressions for Python with a re-compatible API
 
 [![CI](https://github.com/lorien/rurex/actions/workflows/ci.yml/badge.svg)](https://github.com/lorien/rurex/actions/workflows/ci.yml)
+[![macOS](https://github.com/lorien/rurex/actions/workflows/macos.yml/badge.svg)](https://github.com/lorien/rurex/actions/workflows/macos.yml)
 [![PyPI](https://img.shields.io/pypi/v/rurex.svg)](https://pypi.org/project/rurex/)
 
 Python bindings to the Rust [`regex`](https://crates.io/crates/regex)
