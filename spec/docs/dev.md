@@ -174,8 +174,8 @@ The driver is one, the workload modules are one per measurement shape:
 `telegram.py` and `frontend_html.py` are findall-shaped corpus runs, and
 `synthetic.py` times **single calls** on synthetic documents — a literal
 and a group-reference `sub`, a zero-width pattern, a non-ASCII haystack,
-a document whose result has to be restored from a lone surrogate, and a
-cold UCS-to-UTF-8 transcode probe:
+a document whose result has to be restored from a lone surrogate, a
+cold UCS-to-UTF-8 transcode probe, and a windowed search:
 
     python benchmarks/ab.py --bench synthetic --threads 1 --samples 6 \
         --forms literal-str,group-str --baseline A --candidate B
@@ -183,16 +183,20 @@ cold UCS-to-UTF-8 transcode probe:
 `--forms` names one scenario per form (`synthetic.py` lists them; the
 registry is `FORMS`), and every document holds the same number of
 characters and marker tokens, so a row difference is a difference in the
-operation or in the storage kind. Two of the forms measure shapes the
+operation or in the storage kind. Three of the forms measure shapes the
 corpus runs cannot: `rotating-32` rotates a round over 32 compiled
-patterns on one document (a per-thread cache table's cliff), and
+patterns on one document (a per-thread cache table's cliff),
 `bytes-like-match` calls `match(buf, pos)` at every position of a
-`bytearray` (a one-shot call that copies its input). A point reports a
-`check` field — a checksum of its result — and the driver aborts when the
-two sides disagree, because a build that produces the wrong result, or
-skips the work, would otherwise read as a speedup; points without a
-checksum (the corpus modules) are not compared. `synthetic.py` publishes
-nothing: its numbers are review evidence, not a page.
+`bytearray` (a one-shot call that copies its input), and `window-search`
+reads `search(s, len - 8, len)` on a cold string, so its cost must not
+follow the document length. That last row is the one the window-bounded
+transcode makes possible; before it, every such call encoded the whole
+string. A point reports a `check` field — a checksum of its result — and
+the driver aborts when the two sides disagree, because a build that
+produces the wrong result, or skips the work, would otherwise read as a
+speedup; points without a checksum (the corpus modules) are not compared.
+`synthetic.py` publishes nothing: its numbers are review evidence, not a
+page.
 
 Two floors bound different things, and a row below the second is not a
 result. `--aa` repeats one extension, so it bounds the sampling noise of a

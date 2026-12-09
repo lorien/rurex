@@ -201,6 +201,7 @@ SYNTHETIC_FORMS = (
     "zero-width",
     "mapped-sub",
     "cold-ucs4",
+    "window-search",
     "rotating-32",
     "bytes-like-match",
 )
@@ -268,6 +269,23 @@ def test_every_form_document_carries_the_same_marker_density():
     values = list(counts.values())
     assert min(values) > 1000, counts
     assert max(values) / min(values) < 1.02, counts
+
+
+def test_the_window_form_times_a_windowed_search():
+    """The row ADR-0034 is about: `search(s, len - 8, len)`."""
+    import synthetic
+
+    form = synthetic.FORMS["window-search"]
+    assert (form.op, form.fresh, form.window) == ("search", True, (8, 0))
+    builder, check = synthetic.build(form)
+    calls = builder()
+    assert len(calls) == synthetic.COLD_STRINGS
+    # Cold: a new document per call, so the reuse fill has nothing to warm.
+    assert len({id(call.doc) for call in calls}) == synthetic.COLD_STRINGS
+    for call in calls:
+        start, end = call.fn().span()
+        assert len(call.doc) - 8 <= start < end <= len(call.doc)
+    assert check == {"kind": "match", "span": check["span"]}
 
 
 def test_a_cold_form_never_reuses_a_warmed_object():

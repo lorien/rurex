@@ -76,7 +76,10 @@ class Form(NamedTuple):
     no UTF-8 cache can serve them; `patterns` marks a
     round that rotates over several compiled patterns on one document;
     `mutable` builds the document as a `bytearray`, which is what a
-    `match(buf, pos)` call borrows instead of copying.
+    `match(buf, pos)` call borrows instead of copying; `window` makes the
+    call read `[len - start, len - end)`, both counted from the end, which
+    is how a windowed call is expressed independently of the document
+    length.
     """
 
     storage: str
@@ -87,6 +90,7 @@ class Form(NamedTuple):
     fresh: bool = False
     patterns: tuple = ()
     mutable: bool = False
+    window: object = None
 
 
 FORMS = {
@@ -111,6 +115,14 @@ FORMS = {
     # UCS-4 encode is inside the timed window on every call.
     "cold-ucs4": Form(
         storage="ucs4", pattern=".", op="search", repl=None, fresh=True
+    ),
+    # A windowed search on a cold string: `search(s, len - 8, len)`. The
+    # point is that the call reads eight characters, so its cost must not
+    # follow the document length (ADR-0034); before that ADR the whole
+    # string was transcoded and the prefilter scanned all of it.
+    "window-search": Form(
+        storage="ucs2", pattern=r"\w", op="search", repl=None, fresh=True,
+        window=(8, 0),
     ),
     # A rotation over more patterns than a small per-thread table holds
     # (ADR-0030): on the old four-slot table every call missed and rebuilt
@@ -223,7 +235,13 @@ def build(form):
 
         return builder, digest_many([rx.match(doc, at) for at in positions])
 
-    if form.op == "search":
+    if form.window is not None:
+        start_from_end, end_from_end = form.window
+
+        def one(doc):
+            length = len(doc)
+            return rx.search(doc, length - start_from_end, length - end_from_end)
+    elif form.op == "search":
         def one(doc):
             return rx.search(doc)
     else:
