@@ -28,11 +28,13 @@ author's replies from the PR.
   holds on `origin/main`, return `ALREADY DONE:` with the repro output, the
   tests that pin it and the commit that fixed it, then stop: no branch, no
   commit, no PR. Only an issue whose scope is still open becomes a PR.
-- Round 0: present an implementation plan and stop, as
-  `spec/skills/work.md` requires owner approval before implementing. Return
-  `PLAN:` plus the branch name, the files to touch, the failing repro on
-  `origin/main`, and the ADR numbers to take from `spec/docs/index.md`.
-- Round 1, after approval: branch `fix/<N>-<slug>` off `origin/main`,
+- Round 0: write the implementation plan and return it to the plan
+  reviewer. Do not wait for the owner: the owner has waived the plan-approval
+  step of `spec/skills/work.md` for this loop, and the plan reviewer decides
+  instead. Return `PLAN:` plus the branch name, the files to touch, the
+  failing repro on `origin/main`, and the ADR numbers to take from
+  `spec/docs/index.md`.
+- Round 1, once the plan reviewer answers `NO BLOCKERS`: branch `fix/<N>-<slug>` off `origin/main`,
   implement, create the report under `spec/report/YYYY/MM/DD/`, sync the
   docs, run `make check` and `make docs-report BASE=origin/main`, commit with
   a message that describes the change, push, `gh pr create` with a body that
@@ -44,6 +46,20 @@ author's replies from the PR.
   summary comment: what changed, what was refuted and why, what became an
   issue, the new head SHA. The author never writes a review.
 - When a decision is needed, return `BLOCKED: <question>` and stop.
+
+## Plan reviewer
+
+A fresh instance of the reviewer model, before any code exists.
+
+- Input: the author's `PLAN:` text, the issue, and the files the plan cites.
+- Check: whether the plan meets the issue's acceptance, whether its claims
+  hold (file:line, the repro on `origin/main`, numbers reproducible from a
+  committed script or dropped), whether the scope is honest (out-of-scope
+  items named and justified), and whether the checks would prove the change.
+- Answer `VERDICT: BLOCKERS` with numbered findings, or `VERDICT: NO
+  BLOCKERS`. A blocker must be checkable, not a preference.
+- At most three plan rounds; the author revises after each `BLOCKERS`. After
+  three, stop and report the deadlock to the owner.
 
 ## Reviewer
 
@@ -69,7 +85,8 @@ Read-only: no edits, no commits, no pushes.
 
 ## Main agent
 
-Drives the rounds, at most five review rounds. Logs each round (head SHA,
+Drives the rounds: the plan review (at most three rounds), then the PR
+review (at most five). Logs each round (head SHA,
 verdict, findings) to `var/issue-to-pr-<N>.md`. Stops on `READY`, on
 `ALREADY DONE`, on `BLOCKED`, or on the cap. On `ALREADY DONE` it
 reproduces the issue's examples against `origin/main` itself, then reports
