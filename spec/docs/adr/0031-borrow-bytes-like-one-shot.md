@@ -2,7 +2,8 @@
 
 Date: 2026-11-27
 Status: accepted (decisions 1, 3, 4 and 5 revised 2026-12-10 for
-bytes subclasses, issue 13)
+bytes subclasses, issue 13; decision 2 corrected 2026-12-10 for
+exporter failures, issue 14)
 
 ## Context
 
@@ -48,8 +49,10 @@ other threads run while the scan reads.
    copied and scanned. An exception raised by the object's own
    `__buffer__` carries a traceback, and is reported the way `re` reports
    it: on a haystack, including a group read, as the same `TypeError`,
-   with the exporter asked once; on a `repl`, with its own type and
-   message, because `re.sub` propagates it. A `MemoryError` and a
+   with the exporter asked once; on a template `repl`, with its own type
+   and message, because `re.sub` propagates it. A callable's returned
+   exporter still takes rurex's `TypeError` message; `re` also raises
+   `TypeError` there, with different wording. A `MemoryError` and a
    `BaseException` (an interrupt, `SystemExit`) propagate.
 3. **Iterators keep their snapshot.** `finditer` and the scanners use
    `extract_snapshot_hay`, which always copies: the iterator outlives the

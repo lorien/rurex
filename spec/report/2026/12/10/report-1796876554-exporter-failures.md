@@ -64,19 +64,19 @@ skipped), so the copy path classifies the same way.
   whose exception carries no Python traceback is a structural refusal …
   An exception raised by the object's own `__buffer__` … is reported the
   way `re` reports it: on a haystack … as the same `TypeError`, with the
-  exporter asked once; on a `repl`, with its own type and message" — read
-  against `Export::get`, `bytes_like`, `haystack_export_error`, the repl
-  mapping and the tests above; the `re` side of each row was measured in
-  the same session.
+  exporter asked once; on a template `repl`, with its own type and
+  message" — read against `Export::get`, `bytes_like`,
+  `haystack_export_error`, the repl mapping and the tests above; the `re`
+  side of each row was measured in the same session.
 - `spec/docs/api.md:228` — the same rule stated for users — read against
   the two tests that compare the message with `re`
   (`test_a_haystack_exporter_failure_is_res_type_error_once`,
   `test_a_repl_exporter_failure_propagates_like_re`).
 - ADR-0031 decision 2's earlier promise ("any other exception … propagates;
-  `re` turns every failure into `TypeError`") was wrong on both counts
-  (`re` propagates on a `repl`), and is replaced rather than annotated,
-  since no decision changed: the record now describes what the project
-  intends.
+  `re` turns every failure into `TypeError`") was wrong on both counts:
+  `re` propagates a template `repl` failure and wraps a haystack one. The
+  text was corrected, and the `Status:` paragraph now names decision 2 and
+  issue 14 alongside the issue 13 revisions.
 - `spec/docs/conventions.md:11` — wrap at 80; `make docs-check` passes.
 
 ### Future-task notes
@@ -94,7 +94,9 @@ skipped), so the copy path classifies the same way.
   `re`'s (rurex says `repl must be bytes or callable`; `re` says
   `decoding to str: need a bytes-like object, int found` for an `int`, or
   `sequence item 0: expected a bytes-like object, str found` for a
-  `str`). Pre-existing, not part of issue 14.
+  `str`). A callable's returned exporter also keeps rurex's `TypeError`
+  message where `re` raises the same type with different wording. Both
+  are pre-existing, not part of issue 14.
 
 ### Tooling/process
 
