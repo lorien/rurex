@@ -406,9 +406,14 @@ the Rust extension and never leaks (the rure-python lesson).
   each pattern of `compile_set`. A `{` is a counted quantifier only as
   `re` reads one, up to its `}` (`{,3}` included); `a{2,3*` has none. The
   engine still reads some lone braces differently (`a{,3}` is rejected
-  here), so those get the engine's error. The one divergence in
-  stacking: `a*+` is possessive in `re` (3.11+) but compiles here as
-  nested repetition — possessive semantics are unsupported. Each possessive
+  here), so those get the engine's error. Stacking has two remaining
+  divergences: a later stacked quantifier is reported when the pattern's
+  first error is another one (`?[a]{2,3}{2}` says `multiple repeat at
+  position 9` where `re` says `nothing to repeat at position 0`;
+  `)[a]**` says `multiple repeat at position 5` where `re` says
+  `unbalanced parenthesis at position 0`); and `a*+` is possessive in
+  `re` (3.11+) but compiles here as nested repetition — possessive
+  semantics are unsupported. Each possessive
   modifier (`*+`, `++`, `?+`, `{m,n}+`) emits one
   `rurex.PossessiveQuantifierWarning` at compile time, naming the
   operator, its position and the nested repetition (ADR-0041). That

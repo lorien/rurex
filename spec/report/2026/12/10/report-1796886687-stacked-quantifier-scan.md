@@ -237,10 +237,11 @@ predate six later cases for #43 (`((?i)a)`, `(?:(?i)foo)` and
   and `a{2,3*` get the engine's error where `re` compiles them). The scan
   only decides stacking; making those patterns compile needs a reading of
   the brace before the engine sees it.
-- [open] The scan runs before the engine and the validator, so a later
+- [acted] The scan runs before the engine and the validator, so a later
   stacked quantifier is reported when the pattern's first error is another
   one (`?[a]{2,3}{2}`); reporting the first error needs the positional
-  parse of ADR-0015.
+  parse of ADR-0015. Kept as a documented divergence: ADR-0040 and
+  `api.md` name it, and issue #57's tests pin it.
 
 ### Future-task notes
 

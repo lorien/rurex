@@ -1,7 +1,7 @@
 # The stacked-quantifier scan reads a pattern the way re does
 
 Date: 2026-11-30
-Status: accepted
+Status: accepted (amended 2026-12-11: the order is kept)
 
 ## Context
 
@@ -108,7 +108,10 @@ the pattern compile like `re` in these cases:
 - The scan runs before the engine and the validator, so when the first
   error of a pattern is another one, a later stacked quantifier is
   reported instead: `?[a]{2,3}{2}` says `multiple repeat at position 9`
-  and `re` says `nothing to repeat at position 0`. Reporting the first
+  where `re` says `nothing to repeat at position 0`; `)[a]**` says
+  `multiple repeat at position 5` where `re` says `unbalanced parenthesis
+  at position 0`; `\x[a]**` says `multiple repeat at position 6` where
+  `re` says `incomplete escape \x at position 0`. Reporting the first
   error needs the positional parse of ADR-0015.
 - The `multiple repeat` position is in the adjusted text, as the last
   paragraph says: `(?x)a* +` says 3, `re` says 7.
@@ -150,6 +153,31 @@ used to compile as nested repetition and now raises `multiple repeat`, as
   `["a**", "("]` says `multiple repeat`. The price is one engine build on
   an error path: a set whose only fault is a stacked quantifier is built
   before the error is raised.
+
+## Amendment 2026-12-11: the order is kept
+
+Issue #57 observed that when a pattern's first error is not a stacked
+quantifier, the scan reports a later `multiple repeat`. Reporting `re`'s
+first error needs a positional parse of every pattern, which ADR-0015
+deliberately avoids. The decision is to keep `check_repeats` ahead of the
+engine and validator, and to list the divergence here and in `api.md`,
+with tests pinning the current answers. No code path changes.
+
+Counterexamples, pinned by `tests/test_stacked_quantifiers.py`:
+`?[a]{2,3}{2}` says `multiple repeat at position 9` where `re` says
+`nothing to repeat at position 0`; `)[a]**` says `multiple repeat at
+position 5` where `re` says `unbalanced parenthesis at position 0`;
+`\x[a]**` says `multiple repeat at position 6` where `re` says
+`incomplete escape \x at position 0`. `a{2,3*{1}` says `multiple repeat
+at position 6` in both and stays covered by
+`test_unterminated_brace_does_not_hide_a_later_repeat`.
+
+The rejected reordering is engine-first: run the engine and the validator
+before the scan. It would need a second pass after a successful build,
+would still not report `re`'s first error without the positional parse,
+and would move the scan's cheap rejection of patterns the engine accepts
+behind an engine build. It is not adopted, and no measurement of it is
+claimed here.
 
 ## Alternatives rejected
 

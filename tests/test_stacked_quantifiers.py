@@ -171,6 +171,31 @@ def test_unterminated_brace_does_not_hide_a_later_repeat():
     assert str(ours.value) == str(theirs.value)
 
 
+@pytest.mark.parametrize(
+    ("pattern", "ours", "theirs"),
+    [
+        ("?[a]{2,3}{2}", ("multiple repeat", 9), ("nothing to repeat", 0)),
+        (")[a]**", ("multiple repeat", 5), ("unbalanced parenthesis", 0)),
+        ("\\x[a]**", ("multiple repeat", 6), ("incomplete escape \\x", 0)),
+    ],
+)
+def test_a_later_repeat_hides_the_first_error(pattern, ours, theirs):
+    # The scan runs before the engine and the validator (ADR-0040), so it
+    # reports the later stacked quantifier when `re` reports an earlier
+    # error. These pin the order for `compile` and for a pattern of a set.
+    with pytest.raises(rurex.PatternError) as single:
+        rurex.compile(pattern)
+    assert (single.value.msg, single.value.pos) == ours
+    assert single.value.pattern == pattern
+    with pytest.raises(rurex.PatternError) as in_set:
+        rurex.compile_set([pattern])
+    assert (in_set.value.msg, in_set.value.pos) == ours
+    assert in_set.value.pattern == pattern
+    with pytest.raises(stdre.error) as re_raised:
+        stdre.compile(pattern)
+    assert (re_raised.value.msg, re_raised.value.pos) == theirs
+
+
 @pytest.mark.skipif(
     sys.version_info < (3, 11), reason="re before 3.11 only warns about mid-pattern global flags"
 )
