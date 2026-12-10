@@ -99,7 +99,7 @@ jobs:
           fi
           .venv/bin/pip install --disable-pip-version-check --quiet maturin pytest
           source .venv/bin/activate
-          maturin develop --features counters
+          maturin develop --release --features counters
           python -m pytest tests/ -q
       - name: Conformance suites (CPython test_re, rust-regex corpus, divergences)
         run: |

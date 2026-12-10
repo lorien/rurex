@@ -95,10 +95,11 @@ hosted arm64 macOS job that cannot acquire a runner within about 15
 minutes is cancelled before its first step, so a per-PR cell would be red
 at random (ADR-0037). The workflow runs the `rust` steps above plus the
 3.10, 3.13 and 3.14t cells of the `python` job, and 3.13 also builds the
-release wheel. It tests the source install `README.md` documents, since
-no macOS wheel ships. `.github/workflows/macos-retry.yml` re-runs the
-failed jobs when every non-successful job was cancelled, and leaves a
-real failure alone.
+release wheel. Both build the extension with `maturin develop --release
+--features counters`, as `make build-test` does. It tests the source
+install `README.md` documents, since no macOS wheel ships.
+`.github/workflows/macos-retry.yml` re-runs the failed jobs when every
+non-successful job was cancelled, and leaves a real failure alone.
 
 ## Oracle guard: never share a process with the `re` shim
 
