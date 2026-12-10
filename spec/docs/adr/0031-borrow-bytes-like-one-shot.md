@@ -1,7 +1,8 @@
 # One-shot calls read a bytes-like haystack in place through a held buffer export
 
 Date: 2026-11-27
-Status: accepted
+Status: accepted (decisions 1, 3, 4 and 5 revised 2026-12-10 for
+bytes subclasses, issue 13)
 
 ## Context
 

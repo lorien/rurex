@@ -30,6 +30,11 @@
   iterator snapshot and the abi3 copy are taken from the export; a
   subclass instance therefore does not release the GIL.
 - `spec/docs/api.md:211`: the bytes paragraph states the same rule.
+- Review follow-up: the ADR-0031 `Status:` paragraph now records the
+  revision date and issue, as `adr_tracking.md` asks for a revised
+  record. `api.md` scopes the buffer rule to `Match` reads of the
+  haystack and states that a bytes-subclass template passed to `expand`
+  still uses internal storage, as `re` does.
 
 ### Evidence
 
@@ -80,6 +85,13 @@ keeps the zero-copy path; no counter or timing test changed.
   instance of a `bytes` subclass is read through its buffer … for the
   haystack, for `repl` and for `Match` reads alike" — read against the
   five call sites and the tests.
+- `spec/docs/adr/0031-borrow-bytes-like-one-shot.md:4` — the Status
+  annotation — re-read against `spec/skills/adr_tracking.md`; the ADR
+  annotation check still reports no findings.
+- `spec/docs/api.md:211` — the bytes paragraph — re-read against
+  `src/match_.rs:group_value`, `substitute`, and the `re` behavior for a
+  bytes-subclass `expand` template; the text now separates haystack
+  reads from template reads.
 - `spec/docs/conventions.md:11` — wrap at 80; `make docs-check` passes.
 
 ### Future-task notes
