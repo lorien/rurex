@@ -66,6 +66,19 @@ install is the one that was tested. The pytest suite and each
 conformance suite run in their own process, because the CPython harness
 replaces `re` process-wide (see `spec/docs/testing.md`).
 
+## Agent loop: issue to PR
+
+`.pi/skills/issue-to-pr/SKILL.md` holds the protocol for taking a GitHub
+issue to a reviewed pull request: an author subagent plans, implements and
+opens the PR, a fresh reviewer subagent reviews each round, and the session
+drives the rounds. `/issue-to-pr <number>`
+(`.pi/prompts/issue-to-pr.md`) starts it. The author follows
+`spec/skills/work.md` unchanged (plan approval, report, docs sync,
+`make check`, `make docs-report`) and reports `ALREADY DONE` instead of
+opening a PR when `origin/main` already satisfies the issue. Nothing in the
+loop merges; the owner merges. `.pi/` resources load only after the
+project-trust decision.
+
 ## Benchmarks
 
     make bench            # main suite + charts
