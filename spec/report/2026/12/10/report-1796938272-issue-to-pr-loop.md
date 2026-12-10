@@ -5,10 +5,12 @@
 - Added `.pi/skills/issue-to-pr/SKILL.md`: the protocol for driving a
   GitHub issue to a reviewed pull request with an author subagent (resumed
   each round) and a fresh reviewer subagent. Covers the `ALREADY DONE`
-  pre-check, the round-0 plan that `spec/skills/work.md` requires, the
-  branch/PR step, follow-up rounds, the reviewer's premise check and scope
-  split, and the stop states (`READY`, `ALREADY DONE`, `BLOCKED`, five
-  review rounds). No step merges.
+  pre-check, the round-0 plan and the plan-reviewer gate that replaces the
+  owner's approval, the branch/PR step, follow-up rounds, the reviewer's
+  premise check and scope split, and the stop states (`READY`,
+  `ALREADY DONE`, `BLOCKED`, five review rounds). The skill sets
+  `disable-model-invocation`, so wording never starts it; `/issue-to-pr` is
+  the only entry point. No step merges.
 - Added `.pi/prompts/issue-to-pr.md`: `/issue-to-pr <issue-number>`, the
   entry point that supplies the issue as input.
 - Documented both in `spec/docs/dev.md` under "Agent loop: issue to PR".
@@ -21,10 +23,11 @@
 
 ### Docs checked
 
-- `spec/docs/dev.md:69` — the new "Agent loop: issue to PR" section names
-  the skill, the command, the `ALREADY DONE` behaviour and the no-merge
-  rule — verified against `.pi/skills/issue-to-pr/SKILL.md` and
-  `.pi/prompts/issue-to-pr.md` as written.
+- `spec/docs/dev.md:69` — the "Agent loop: issue to PR" section names the
+  skill, the command, the plan-reviewer gate, `disable-model-invocation`,
+  the `ALREADY DONE` behaviour and the no-merge rule — verified against
+  `.pi/skills/issue-to-pr/SKILL.md` and `.pi/prompts/issue-to-pr.md` as
+  written.
 
 ### Tooling/process
 

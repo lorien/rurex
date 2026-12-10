@@ -70,14 +70,15 @@ replaces `re` process-wide (see `spec/docs/testing.md`).
 
 `.pi/skills/issue-to-pr/SKILL.md` holds the protocol for taking a GitHub
 issue to a reviewed pull request: an author subagent plans, implements and
-opens the PR, a fresh reviewer subagent reviews each round, and the session
-drives the rounds. `/issue-to-pr <number>`
-(`.pi/prompts/issue-to-pr.md`) starts it. The author follows
-`spec/skills/work.md` unchanged (plan approval, report, docs sync,
-`make check`, `make docs-report`) and reports `ALREADY DONE` instead of
-opening a PR when `origin/main` already satisfies the issue. Nothing in the
-loop merges; the owner merges. `.pi/` resources load only after the
-project-trust decision.
+opens the PR, a fresh reviewer subagent decides that plan before any code
+exists and reviews each round, and the session drives the rounds. The skill
+does not load on its own (`disable-model-invocation`); the only entry point
+is `/issue-to-pr <number>` (`.pi/prompts/issue-to-pr.md`). The author
+otherwise follows `spec/skills/work.md` (report, docs sync, `make check`,
+`make docs-report`), except that the plan reviewer replaces the owner's plan
+approval, and it reports `ALREADY DONE` instead of opening a PR when
+`origin/main` already satisfies the issue. Nothing in the loop merges; the
+owner merges. `.pi/` resources load only after the project-trust decision.
 
 ## Benchmarks
 

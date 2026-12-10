@@ -1,6 +1,10 @@
 ---
 name: issue-to-pr
-description: Drive a GitHub issue in lorien/rurex to a reviewed pull request with an author subagent and a reviewer subagent. Use when asked to fix an issue, open a PR for an issue, or run the issue-to-pr loop (for example /issue-to-pr 57).
+disable-model-invocation: true
+description: >-
+  Drive a GitHub issue in lorien/rurex to a reviewed pull request with an
+  author subagent and a reviewer subagent. Loaded only by /issue-to-pr, never
+  by wording.
 ---
 
 # issue-to-pr
@@ -34,10 +38,11 @@ author's replies from the PR.
   instead. Return `PLAN:` plus the branch name, the files to touch, the
   failing repro on `origin/main`, and the ADR numbers to take from
   `spec/docs/index.md`.
-- Round 1, once the plan reviewer answers `NO BLOCKERS`: branch `fix/<N>-<slug>` off `origin/main`,
-  implement, create the report under `spec/report/YYYY/MM/DD/`, sync the
-  docs, run `make check` and `make docs-report BASE=origin/main`, commit with
-  a message that describes the change, push, `gh pr create` with a body that
+- Round 1, once the plan reviewer answers `NO BLOCKERS`: branch
+  `fix/<N>-<slug>` off `origin/main`, implement, create the report under
+  `spec/report/YYYY/MM/DD/`, sync the docs, run `make check` and
+  `make docs-report BASE=origin/main`, commit with a message that describes
+  the change, push, `gh pr create` with a body that
   ends in `Fixes #<N>`. Return the branch, the PR number and the head SHA.
 - Follow-up rounds: read the review. Fix every in-scope finding. Refute with
   evidence (a CPython `re` comparison, a test run) anything the review got
