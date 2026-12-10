@@ -647,6 +647,20 @@ fn not_bytes_like(obj: &Bound<'_, PyAny>) -> PyErr {
     PyTypeError::new_err(format!("{message}, got '{type_name}'"))
 }
 
+/// The error a haystack call reports when exporting the object fails.
+///
+/// A structural failure (no buffer protocol, a strided view, a released
+/// memoryview, a closed `mmap`) is already classified as `Ok(None)` by
+/// `Export::get`; this maps an exception raised by the object's own
+/// `__buffer__` to the same `TypeError` `re` raises. A `MemoryError` and
+/// a `BaseException` (an interrupt, `SystemExit`) propagate.
+fn haystack_export_error(obj: &Bound<'_, PyAny>, err: PyErr) -> PyErr {
+    let py = obj.py();
+    let propagates = !err.is_instance_of::<pyo3::exceptions::PyException>(py)
+        || err.is_instance_of::<pyo3::exceptions::PyMemoryError>(py);
+    if propagates { err } else { not_bytes_like(obj) }
+}
+
 /// Copy a bytes-like object (bytearray, memoryview, array, a `bytes`
 /// subclass, ...) to fresh `bytes` through its buffer export.
 ///
@@ -665,10 +679,19 @@ pub(crate) fn bytes_like<'py>(
     // "supports the buffer protocol" check (and, unlike a raw buffer
     // export, it is available under the abi3 build).
     let mv = py.import("builtins")?.getattr("memoryview")?;
-    let view = mv.call1((obj,)).map_err(|_| not_bytes_like(obj))?;
-    let owned = view
-        .call_method0("tobytes")
-        .map_err(|_| not_bytes_like(obj))?;
+    // An exception that carries a Python traceback came from the object's
+    // `__buffer__`; it propagates so the caller can decide (a `repl`
+    // keeps it, a haystack turns it into `re`'s `TypeError`). Anything
+    // else is CPython refusing the object and keeps `re`'s message.
+    let classify = |err: PyErr| {
+        if err.traceback(py).is_some() {
+            err
+        } else {
+            not_bytes_like(obj)
+        }
+    };
+    let view = mv.call1((obj,)).map_err(classify)?;
+    let owned = view.call_method0("tobytes").map_err(classify)?;
     owned
         .cast_into::<PyBytes>()
         .map_err(|_| PyTypeError::new_err("expected string or bytes-like object"))
@@ -738,7 +761,7 @@ fn buffer_piece<'py>(
     start: usize,
     end: usize,
 ) -> PyResult<Option<Bound<'py, PyBytes>>> {
-    let Some(buf) = Export::get(obj)? else {
+    let Some(buf) = Export::get(obj).map_err(|err| haystack_export_error(obj, err))? else {
         return Ok(None);
     };
     let data = buf.bytes();
@@ -899,9 +922,16 @@ impl Export {
         if status != 0 {
             let py = obj.py();
             let err = PyErr::fetch(py);
-            let refused = err.is_instance_of::<PyTypeError>(py)
-                || err.is_instance_of::<pyo3::exceptions::PyBufferError>(py)
-                || err.is_instance_of::<PyValueError>(py);
+            // CPython's own refusals (no buffer protocol, a strided view,
+            // a released memoryview, a closed mmap) are raised from C and
+            // carry no Python traceback. The same exception types from a
+            // PEP 688 `__buffer__` do carry one, and belong to the
+            // caller: `re` reports a haystack export failure as its
+            // `TypeError`, and lets a `repl` failure propagate.
+            let refused = err.traceback(py).is_none()
+                && (err.is_instance_of::<PyTypeError>(py)
+                    || err.is_instance_of::<pyo3::exceptions::PyBufferError>(py)
+                    || err.is_instance_of::<PyValueError>(py));
             return if refused { Ok(None) } else { Err(err) };
         }
         // SAFETY: the call above succeeded.
@@ -1022,11 +1052,13 @@ fn extract_hay_impl<'py>(
         }
         #[cfg(not(feature = "abi3"))]
         if borrow {
-            if let Some((buf, immutable)) = borrow_buffer(obj)? {
-                return Ok(HayKeep::Buffer { buf, immutable });
+            match borrow_buffer(obj) {
+                Ok(Some((buf, immutable))) => return Ok(HayKeep::Buffer { buf, immutable }),
+                Ok(None) => {}
+                Err(err) => return Err(haystack_export_error(obj, err)),
             }
         }
-        let owned = bytes_like(obj.py(), obj)?;
+        let owned = bytes_like(obj.py(), obj).map_err(|err| haystack_export_error(obj, err))?;
         if cfg!(feature = "counters") {
             counters::add(Counter::Copied, owned.as_bytes().len());
         }
@@ -2675,8 +2707,16 @@ pub(crate) fn substitute(
                 "repl must be bytes or callable, not str",
             ));
         } else {
-            bytes_like(py, repl)
-                .map_err(|_| PyTypeError::new_err("repl must be bytes or callable, not str"))?
+            // An exception raised by the object's own `__buffer__` keeps
+            // its type and message, as `re.sub` does; a structural refusal
+            // (not a buffer) keeps the `repl` message.
+            bytes_like(py, repl).map_err(|err| {
+                if err.traceback(py).is_some() {
+                    err
+                } else {
+                    PyTypeError::new_err("repl must be bytes or callable, not str")
+                }
+            })?
         };
         let bytes = repl_keep.as_bytes();
         Repl::Template(

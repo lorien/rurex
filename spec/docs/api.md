@@ -225,7 +225,10 @@ the buffer is exported for the call: while it runs, resizing the object
 (from a callable `repl`, or another thread on a free-threaded build) raises
 `BufferError`, for objects that honor exports (`bytearray`, `memoryview`,
 `array.array`, `mmap`; `ctypes.resize` does not). Writes to the contents
-are not blocked. A scan over any buffer but a `memoryview` of a `bytes`
+are not blocked. An exception raised by a haystack's `__buffer__` is
+reported as the same `TypeError` `re` raises, and the exporter is asked
+once; a `repl`'s exception keeps its own type and message, as in `re`.
+A scan over any buffer but a `memoryview` of a `bytes`
 object keeps the GIL (a read-only mmap or NumPy view can still sit over
 writable memory), so on a GIL build no other Python thread writes the
 buffer meanwhile, and only `bytes` data lets other threads run during a

@@ -40,12 +40,17 @@ other threads run while the scan reads.
 2. **Copy what cannot be read in place.** A buffer that is not
    C-contiguous (a strided memoryview) takes the previous `bytes(obj)`
    copy, so the logical bytes are read exactly as before; `re` rejects
-   such a view, rurex has always accepted it. A failed export also takes
-   the copy, whose conversion raises `re`'s `TypeError`, when it failed
-   as "cannot export this way": `TypeError` (not a buffer), `BufferError`
-   (strided) or `ValueError` (released memoryview). Any other exception
-   from the export (a PEP 688 `__buffer__` that raises, an interrupt, a
-   memory error) propagates; `re` turns every failure into `TypeError`.
+   such a view, rurex has always accepted it. A failed export whose
+   exception carries no Python traceback is a structural refusal from
+   CPython: `TypeError` (not a buffer), `BufferError` (a strided view) or
+   `ValueError` (a released memoryview, a closed `mmap`). It takes the
+   copy, whose conversion raises `re`'s `TypeError`, and a strided view is
+   copied and scanned. An exception raised by the object's own
+   `__buffer__` carries a traceback, and is reported the way `re` reports
+   it: on a haystack, including a group read, as the same `TypeError`,
+   with the exporter asked once; on a `repl`, with its own type and
+   message, because `re.sub` propagates it. A `MemoryError` and a
+   `BaseException` (an interrupt, `SystemExit`) propagate.
 3. **Iterators keep their snapshot.** `finditer` and the scanners use
    `extract_snapshot_hay`, which always copies: the iterator outlives the
    call, and holding the export for its lifetime would change the

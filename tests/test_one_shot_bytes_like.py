@@ -403,41 +403,104 @@ class FailingExporter:
     def __init__(self, data):
         self.data = data
         self.calls = 0
-        self.fail = False
+        self.fail = None
 
     def __buffer__(self, flags):
         self.calls += 1
-        if self.fail:
-            raise ExporterError("no export today")
+        if self.fail is not None:
+            raise self.fail("no export today")
         return memoryview(self.data).toreadonly()
 
     def __release_buffer__(self, view):
         view.release()
 
 
-@needs_borrow
-@needs_pep688
-def test_an_exception_from_the_exporter_propagates_from_a_one_shot_call():
-    # Only "cannot export this way" (TypeError, BufferError, a released
-    # view's ValueError) sends a call to the copying route; anything else a
-    # `__buffer__` raises reaches the caller, and the exporter is asked once.
+def _failing(exc):
     exporter = FailingExporter(b"abc")
-    exporter.fail = True
-    with pytest.raises(ExporterError):
+    exporter.fail = exc
+    return exporter
+
+
+# An export failure on a haystack is `re`'s TypeError with `re`'s message,
+# whether the exporter raised a built-in type or its own exception (issue
+# 14). The exporter is asked once: a structural refusal (no buffer, a
+# strided view, a released view) takes the copy route, an exporter's own
+# failure does not.
+@needs_pep688
+@pytest.mark.parametrize("exc", [ValueError, TypeError, BufferError, ExporterError])
+def test_a_haystack_exporter_failure_is_res_type_error_once(exc):
+    exporter = _failing(exc)
+    with pytest.raises(TypeError) as ours:
         rurex.search(rb"a", exporter)
+    with pytest.raises(TypeError) as theirs:
+        stdre.search(rb"a", _failing(exc))
+    assert str(ours.value) == str(theirs.value)
+    assert exporter.calls == 1
+
+
+@needs_pep688
+def test_a_finditer_exporter_failure_is_res_type_error_once():
+    exporter = _failing(ValueError)
+    with pytest.raises(TypeError):
+        list(rurex.finditer(rb"a", exporter))
     assert exporter.calls == 1
 
 
 @needs_borrow
 @needs_pep688
-def test_an_exception_from_the_exporter_propagates_from_a_group_read():
+@pytest.mark.parametrize("exc", [ValueError, TypeError, BufferError])
+def test_a_group_read_exporter_failure_is_res_type_error_once(exc):
     exporter = FailingExporter(b"abc")
     m = rurex.compile(rb"b").search(exporter)
-    assert m.group() == b"b"
-    exporter.calls, exporter.fail = 0, True
-    with pytest.raises(ExporterError):
+    t = stdre.compile(rb"b").search(exporter)
+    assert m.group() == t.group() == b"b"
+    exporter.calls, exporter.fail = 0, exc
+    with pytest.raises(TypeError) as ours:
         m.group()
     assert exporter.calls == 1
+    with pytest.raises(TypeError) as theirs:
+        t.group()
+    assert str(ours.value) == str(theirs.value)
+
+
+# A `repl` keeps the exporter's own exception, type and message, as
+# `re.sub` does; a structural refusal keeps the `repl` message.
+@needs_pep688
+@pytest.mark.parametrize("exc", [ValueError, TypeError, BufferError])
+def test_a_repl_exporter_failure_propagates_like_re(exc):
+    with pytest.raises(exc) as ours:
+        rurex.sub(rb"a", _failing(exc), b"abc")
+    with pytest.raises(exc) as theirs:
+        stdre.sub(rb"a", _failing(exc), b"abc")
+    assert str(ours.value) == str(theirs.value)
+
+
+def test_a_closed_mmap_is_a_structural_refusal():
+    # CPython raises the ValueError from C, without a Python traceback, so
+    # it stays a copy fallback (and `re`'s TypeError) rather than being
+    # mistaken for an exporter's own ValueError.
+    m = mmap.mmap(-1, 4)
+    m.close()
+    with pytest.raises(TypeError):
+        rurex.search(rb"a", m)
+
+
+@needs_pep688
+def test_a_once_failing_exporter_is_not_retried():
+    # The old copying fallback re-invoked the exporter, so an exporter that
+    # failed once and then succeeded was scanned; `re` rejects it.
+    class Flaky:
+        calls = 0
+
+        def __buffer__(self, flags):
+            type(self).calls += 1
+            if type(self).calls == 1:
+                raise ValueError("first time")
+            return memoryview(b"abc")
+
+    with pytest.raises(TypeError):
+        rurex.search(rb"abc", Flaky())
+    assert Flaky.calls == 1
 
 
 @needs_borrow
