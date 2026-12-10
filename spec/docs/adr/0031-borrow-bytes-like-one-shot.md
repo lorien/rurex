@@ -30,7 +30,12 @@ other threads run while the scan reads.
    reads does not dangle. `ctypes.resize` does not honor exports. This is
    the one new `unsafe` (`Export`: the request, the release on drop and
    `slice::from_raw_parts`). `Match` group reads (`buffer_piece`) use the
-   same `Export`, released as soon as the piece is copied.
+   same `Export`, released as soon as the piece is copied. An exact
+   `bytes` skips the export and is borrowed in place (there is nothing to
+   export that differs from its storage). An instance of a `bytes`
+   subclass does not: a subclass may override `__buffer__` (PEP 688,
+   Python 3.12+), and then its storage is not the buffer `re` reads, so
+   it is exported like any other bytes-like object (issue 13).
 2. **Copy what cannot be read in place.** A buffer that is not
    C-contiguous (a strided memoryview) takes the previous `bytes(obj)`
    copy, so the logical bytes are read exactly as before; `re` rejects
@@ -43,11 +48,14 @@ other threads run while the scan reads.
 3. **Iterators keep their snapshot.** `finditer` and the scanners use
    `extract_snapshot_hay`, which always copies: the iterator outlives the
    call, and holding the export for its lifetime would change the
-   documented behavior (mutation invisible, no `BufferError`).
+   documented behavior (mutation invisible, no `BufferError`). The copy
+   comes from the export (`memoryview(obj).tobytes()`), not from
+   `builtins.bytes`: for a `bytes` subclass the latter returns the
+   internal storage and ignores an overridden `__buffer__`.
 4. **The abi3 build copies.** `Py_buffer` is stable-ABI only from 3.11 and
    the fallback wheel targets 3.10 (ADR-0005), so under the `abi3` feature
    `HayKeep::Buffer` does not exist and every bytes-like input is copied,
-   as before.
+   as before, through its buffer export for the same PEP 688 reason.
 5. **Release the GIL only over immutable data.** The export stops a
    resize, not a write. Before this ADR a bytes-like input was copied, so
    a GIL-free scan read private data, and `re` never releases the GIL
@@ -57,8 +65,10 @@ other threads run while the scan reads.
    therefore true for `str`, `bytes` and copies, and for a borrowed buffer
    only when it is a memoryview whose `.obj` is a `bytes` instance (an
    allowlist). Every other borrowed buffer, read-only or not, is scanned
-   with the thread attached. `maybe_detach` and `RegexSet` take it. A GIL
-   build thus has no concurrent writer during a scan.
+   with the thread attached, and that includes a `bytes` subclass
+   instance, whose export this ADR uses instead of its storage.
+   `maybe_detach` and `RegexSet` take it. A GIL build thus has no
+   concurrent writer during a scan.
 6. **Free-threaded builds accept the remaining race.** There is no GIL to
    keep, so a thread writing a bytearray during a scan can make results
    wrong or inconsistent (a data race, formally undefined behavior in

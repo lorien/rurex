@@ -208,13 +208,17 @@ escapes, which under the ASCII default mean the raw byte).
 Haystacks and `repl` accept any bytes-like object (`bytearray`,
 `memoryview`, `array.array`, `bytes` subclasses), like `re`;
 `Match.string` keeps the original object and `group()` returns plain
-`bytes`. `Match` reads (`group`, `groups`, `groupdict`, `m[...]`,
-`expand`) copy only the slice they return and see the object's current
-contents, clamped to its current length, as `re` does. One-shot methods
-(`search`, `match`, `fullmatch`, `findall`, `split`, `sub`, `subn`,
-`count`, `is_match`, the module-level forms and `RegexSet`'s methods) read
-such an input in place and do not copy it, so `p.match(buf, pos)` in a
-loop over a `bytearray` costs the same at any buffer size. As in `re`,
+`bytes`. An exact `bytes` is read in place; an instance of a `bytes`
+subclass is read through its buffer, so an overridden `__buffer__` (PEP
+688, Python 3.12+) is honored as in `re`, for the haystack, for `repl`
+and for `Match` reads alike. `Match` reads (`group`, `groups`,
+`groupdict`, `m[...]`, `expand`) copy only the slice they return and see
+the object's current contents, clamped to its current length, as `re`
+does. One-shot methods (`search`, `match`, `fullmatch`, `findall`,
+`split`, `sub`, `subn`, `count`, `is_match`, the module-level forms and
+`RegexSet`'s methods) read such an input in place and do not copy it, so
+`p.match(buf, pos)` in a loop over a
+`bytearray` costs the same at any buffer size. As in `re`,
 the buffer is exported for the call: while it runs, resizing the object
 (from a callable `repl`, or another thread on a free-threaded build) raises
 `BufferError`, for objects that honor exports (`bytearray`, `memoryview`,

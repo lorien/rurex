@@ -647,11 +647,15 @@ fn not_bytes_like(obj: &Bound<'_, PyAny>) -> PyErr {
     PyTypeError::new_err(format!("{message}, got '{type_name}'"))
 }
 
-/// Copy a bytes-like object (bytearray, memoryview, array, ...) to
-/// fresh `bytes` via `builtins.bytes` — CPython's own buffer-protocol
-/// conversion, so contiguity and type errors come out exactly as in
-/// `re`. Exact `bytes` (and subclasses) never reach this helper; the
-/// caller borrows them zero-copy instead.
+/// Copy a bytes-like object (bytearray, memoryview, array, a `bytes`
+/// subclass, ...) to fresh `bytes` through its buffer export.
+///
+/// `builtins.bytes` cannot do this job: for an instance of a `bytes`
+/// subclass it returns the object's internal storage and ignores an
+/// overridden `__buffer__` (PEP 688), the one input where the export and
+/// the storage differ. `memoryview(obj).tobytes()` reads the export and
+/// keeps CPython's contiguity and type errors. Exact `bytes` never reach
+/// this helper; the caller borrows them zero-copy instead.
 pub(crate) fn bytes_like<'py>(
     py: Python<'py>,
     obj: &Bound<'py, PyAny>,
@@ -661,10 +665,10 @@ pub(crate) fn bytes_like<'py>(
     // "supports the buffer protocol" check (and, unlike a raw buffer
     // export, it is available under the abi3 build).
     let mv = py.import("builtins")?.getattr("memoryview")?;
-    mv.call1((obj,)).map_err(|_| not_bytes_like(obj))?;
-    drop(mv);
-    let converter = py.import("builtins")?.getattr("bytes")?;
-    let owned = converter.call1((obj,)).map_err(|_| not_bytes_like(obj))?;
+    let view = mv.call1((obj,)).map_err(|_| not_bytes_like(obj))?;
+    let owned = view
+        .call_method0("tobytes")
+        .map_err(|_| not_bytes_like(obj))?;
     owned
         .cast_into::<PyBytes>()
         .map_err(|_| PyTypeError::new_err("expected string or bytes-like object"))
@@ -1000,7 +1004,10 @@ fn extract_hay_impl<'py>(
     #[cfg_attr(feature = "abi3", expect(unused_variables))] borrow: bool,
 ) -> PyResult<HayKeep<'py>> {
     if bytes_mode {
-        if let Ok(bound) = obj.cast::<PyBytes>() {
+        // Exact `bytes` only: a subclass instance may override
+        // `__buffer__` (PEP 688), and its storage is then not the buffer
+        // `re` reads, so it takes the export below.
+        if let Ok(bound) = obj.cast_exact::<PyBytes>() {
             return Ok(HayKeep::Bytes {
                 bound: bound.clone(),
                 copied: false,
@@ -2658,8 +2665,10 @@ pub(crate) fn substitute(
         Repl::Callable(repl.clone().unbind())
     } else if bytes_mode {
         // Bytes-like `repl` (bytearray, memoryview, ...) is accepted
-        // like `re` — copied to plain bytes for template parsing.
-        let repl_keep: Bound<'_, PyBytes> = if let Ok(b) = repl.cast::<PyBytes>() {
+        // like `re` — copied to plain bytes for template parsing. A
+        // `bytes` subclass takes the copy for the same reason as a
+        // haystack: it may export a different buffer.
+        let repl_keep: Bound<'_, PyBytes> = if let Ok(b) = repl.cast_exact::<PyBytes>() {
             b.clone()
         } else if repl.cast::<PyString>().is_ok() {
             return Err(PyTypeError::new_err(
@@ -2869,15 +2878,17 @@ pub(crate) fn substitute(
                             );
                             let result = func.bind(py).call1((m,))?;
                             // A bytes-like return (bytearray, ...) is
-                            // accepted and copied, like `re`.
-                            let piece_bound = result.cast::<PyBytes>().cloned().or_else(|_| {
-                                bytes_like(py, &result).map_err(|_| {
-                                    PyTypeError::new_err(format!(
-                                        "expected bytes instance, {} found",
-                                        result.get_type()
-                                    ))
-                                })
-                            })?;
+                            // accepted and copied, like `re`; a `bytes`
+                            // subclass is copied through its export.
+                            let piece_bound =
+                                result.cast_exact::<PyBytes>().cloned().or_else(|_| {
+                                    bytes_like(py, &result).map_err(|_| {
+                                        PyTypeError::new_err(format!(
+                                            "expected bytes instance, {} found",
+                                            result.get_type()
+                                        ))
+                                    })
+                                })?;
                             let piece: Vec<u8> = piece_bound.as_bytes().to_vec();
                             out.extend_from_slice(&piece);
                         }

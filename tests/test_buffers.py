@@ -8,6 +8,7 @@ import re as stdre
 import pytest
 
 import rurex
+from support import borrows_bytes_like
 
 
 class B(bytes):
@@ -104,3 +105,130 @@ def test_error_parity_unchanged():
     assert str(ours.value) == str(theirs.value)
     with pytest.raises(TypeError, match="repl must be bytes or callable"):
         rurex.sub(b"a", "x", b"a")
+
+
+needs_pep688 = pytest.mark.skipif(
+    not hasattr(memoryview, "__buffer__"), reason="needs PEP 688 (Python 3.12+)"
+)
+# The abi3 build copies a bytes-like haystack, so nothing is held for the call.
+needs_borrow = pytest.mark.skipif(
+    not borrows_bytes_like(), reason="abi3 build copies bytes-like haystacks"
+)
+
+
+class Exported(bytes):
+    """A `bytes` subclass whose exporter returns other bytes.
+
+    Its internal storage is what `bytes(obj)` returns; the buffer is what
+    `re` scans, so the two differ on purpose (issue 13).
+    """
+
+    exported = b""
+
+    def __buffer__(self, flags):
+        self.calls += 1
+        return memoryview(bytearray(self.exported))
+
+    calls = 0
+
+
+def _exported(storage=b"abc", exported=b"xyz"):
+    obj = Exported(storage)
+    obj.exported = exported
+    return obj
+
+
+@needs_pep688
+def test_bytes_subclass_scans_its_buffer():
+    h = _exported()
+    for name in ("search", "match", "fullmatch"):
+        ours = getattr(rurex, name)(rb"xyz", h)
+        theirs = getattr(stdre, name)(rb"xyz", h)
+        assert ours is not None, name
+        assert ours.span() == theirs.span() == (0, 3)
+        assert ours.group() == theirs.group() == b"xyz"
+        assert ours.string is h
+        # The internal storage is not what `re` reads.
+        assert getattr(rurex, name)(rb"abc", h) is None
+
+    assert rurex.findall(rb"xyz", h) == stdre.findall(rb"xyz", h) == [b"xyz"]
+    assert rurex.split(rb"xyz", h) == stdre.split(rb"xyz", h) == [b"", b""]
+    assert rurex.sub(rb"xyz", b"-", h) == stdre.sub(rb"xyz", b"-", h) == b"-"
+    assert rurex.compile(rb"xyz").count(h) == len(stdre.findall(rb"xyz", h))
+    assert rurex.compile(rb"xyz").split(h) == [b"", b""]
+    assert rurex.compile_set([rb"xyz", rb"abc"]).matches(h) == [True, False]
+    assert rurex.compile_set([rb"xyz"]).is_match(h)
+
+
+@needs_pep688
+def test_bytes_subclass_finditer_snapshots_its_buffer():
+    h = _exported()
+    assert [m.span() for m in rurex.finditer(rb"xyz", h)] == [(0, 3)]
+    h.exported = b"abc"
+    assert [m.span() for m in rurex.finditer(rb"xyz", h)] == []
+
+
+@needs_pep688
+def test_bytes_subclass_group_reads_the_current_export():
+    h = _exported()
+    m = rurex.compile(rb"(?P<w>xyz)").search(h)
+    t = stdre.compile(rb"(?P<w>xyz)").search(h)
+    assert m.group() == t.group() == b"xyz"
+    assert m.group("w") == t.group("w") == b"xyz"
+    assert m.groups() == t.groups() == (b"xyz",)
+    assert m.groupdict() == t.groupdict() == {"w": b"xyz"}
+    assert m[0] == t[0] == b"xyz"
+    assert m.string is h
+
+    # `re` exports again for each read and clamps to the current length.
+    h.exported = b"Q"
+    assert m.group() == t.group() == b"Q"
+    h.exported = b"xyzxyz"
+    assert m.group() == t.group() == b"xyz"
+
+
+@needs_pep688
+def test_bytes_subclass_repl_reads_its_buffer():
+    h = _exported(storage=b"abc", exported=b"xyz")
+    # A template subclass: `re` reads the export, not the storage.
+    assert rurex.sub(rb"a", h, b"abc") == stdre.sub(rb"a", h, b"abc") == b"xyzbc"
+    # A callable returning a subclass does the same.
+    got = rurex.sub(rb"a", lambda m: h, b"abc")
+    assert got == stdre.sub(rb"a", lambda m: h, b"abc") == b"xyzbc"
+
+
+@needs_borrow
+@needs_pep688
+def test_bytes_subclass_export_is_held_for_the_call():
+    class Resizable(bytes):
+        def __buffer__(self, flags):
+            return memoryview(self.buf)
+
+    h = Resizable(b"a" * 64)
+    h.buf = bytearray(b"a" * 64)
+
+    def repl(m):
+        h.buf.extend(b"x")
+        return b"-"
+
+    with pytest.raises(BufferError):
+        rurex.sub(rb"a{32}", repl, h)
+    with pytest.raises(BufferError):
+        stdre.sub(rb"a{32}", repl, h)
+    assert h.buf == bytearray(b"a" * 64)  # the resize was refused
+    # The export is dropped when the call returns, so a plain resize works.
+    h.buf.extend(b"x")
+
+
+@needs_pep688
+def test_a_plain_bytes_subclass_still_works():
+    # No `__buffer__` override: the export and the storage are the same
+    # bytes, and the subclass instance takes the export path.
+    class Plain(bytes):
+        pass
+
+    h = Plain(b"abc abc")
+    assert rurex.compile(rb"b").search(h).span() == (1, 2)
+    assert [m.span() for m in rurex.finditer(rb"\w+", h)] == [(0, 3), (4, 7)]
+    assert rurex.compile(rb"(b)").search(h).group(1) == b"b"
+    assert rurex.sub(rb" ", b"-", h) == stdre.sub(rb" ", b"-", h) == b"abc-abc"
