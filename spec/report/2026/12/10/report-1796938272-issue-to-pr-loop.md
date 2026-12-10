@@ -14,6 +14,11 @@
 - Added `.pi/prompts/issue-to-pr.md`: `/issue-to-pr <issue-number>`, the
   entry point that supplies the issue as input.
 - Documented both in `spec/docs/dev.md` under "Agent loop: issue to PR".
+- Recorded the staging rule the first CI run taught: `check_docs.py` reads
+  `git ls-files`, so the two new files passed locally while untracked and
+  failed the docs job once committed (`1064c31`, `591f47e`; fixed by
+  wrapping in `d176c58`). The skill now says to stage before checking and
+  to read `gh pr checks` after a push.
 - Reviewed the design with the plan-reviewer subagent in two rounds. Round
   1 returned a malformed verdict and was repaired; round 2 answered
   `NO BLOCKERS` with all four items resolved. Its two substantive findings
@@ -23,6 +28,8 @@
 
 ### Docs checked
 
+- `spec/docs/dev.md:50` — "Stage the files first (`git add`)" — verified
+  against `tools/check_docs.py:79-91`, which lists `git ls-files '*.md'`.
 - `spec/docs/dev.md:69` — the "Agent loop: issue to PR" section names the
   skill, the command, the plan-reviewer gate, `disable-model-invocation`,
   the `ALREADY DONE` behaviour and the no-merge rule — verified against

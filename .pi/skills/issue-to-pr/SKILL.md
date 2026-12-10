@@ -22,6 +22,10 @@ author's replies from the PR.
 - `gh` needs `set -a; . ./.env; set +a` in the same command. Never print the
   token, never write it or a remote host address into the repository.
 - Never merge, never push to `main`, never rebase or rewrite a pushed branch.
+- Stage before you check: `tools/check_docs.py` reads `git ls-files`, so
+  untracked markdown is invisible to it. `git add` first, then `make check`
+  and `make docs-report BASE=origin/main` on exactly what CI will see, and
+  after pushing confirm `gh pr checks <PR>` rather than assuming.
 
 ## Author
 

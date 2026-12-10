@@ -51,6 +51,10 @@ Smoke check:
 
     make check
 
+Stage the files first (`git add`): `tools/check_docs.py` reads
+`git ls-files`, so markdown that is not yet tracked is invisible to it and
+a passing local run can still fail the docs job.
+
 `make check` runs `cargo fmt --check`, `cargo clippy --all-targets --
 -D warnings` (with and without the `counters` feature), `cargo test`,
 `make test-all`, and `tools/check_docs.py` (the wrap rule, links, the ADR
