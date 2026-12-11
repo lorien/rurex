@@ -83,6 +83,13 @@ otherwise follows `spec/skills/work.md` (report, docs sync, `make check`,
 approval, and it reports `ALREADY DONE` instead of opening a PR when
 `origin/main` already satisfies the issue. Nothing in the loop merges; the
 owner merges. `.pi/` resources load only after the project-trust decision.
+Both subagents inherit the session's model; the loop pins none.
+
+A change that only edits markdown, comments or docstrings skips the plan
+review: round 0 returns a line inventory, and the session skips the plan
+phase only when every listed line is text or a standalone comment. Code
+changes keep the plan phase, and the staged diff is classified before the
+commit, so a code change cannot slip through on a text-only claim.
 
 ## Benchmarks
 
