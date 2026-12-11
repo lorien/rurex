@@ -194,6 +194,13 @@ as-is, `None` results are dropped, and a zero-width match stops the
 scan. `scan` returns `(results, rest)`. Attributes: `scanner` (the
 compiled compound `Pattern`), `lexicon`, `match`.
 
+An empty lexicon is accepted here, where `re.Scanner([])` raises
+`RuntimeError: invalid SRE code` on 3.10 through 3.15: CPython builds
+a compound `BRANCH` with no alternatives, and `_sre.compile` rejects
+it. An empty lexicon is a valid empty sequence of `(pattern, action)`
+pairs, so `rurex.Scanner([])` builds the empty compound pattern and
+scans to nothing: `rurex.Scanner([]).scan("abc")` is `([], 'abc')`.
+
 ## Bytes mode
 
 `bytes` patterns behave like `re`'s: character classes are ASCII-only

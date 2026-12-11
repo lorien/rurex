@@ -72,6 +72,20 @@ def test_scanner_and_split_after_fix():
             == re.Scanner(lex).scan("12 ab")[0])
 
 
+def test_scanner_empty_lexicon_is_accepted_where_re_raises():
+    # api.md, "Scanner objects": an empty lexicon is a valid empty
+    # sequence of (pattern, action) pairs here; CPython builds a
+    # compound BRANCH with no alternatives and _sre.compile rejects it.
+    sc = rurex.Scanner([])
+    assert sc.scan("abc") == ([], "abc")
+    assert sc.scan("") == ([], "")
+    assert sc.lexicon == []
+    assert sc.scanner.pattern == ""
+    assert sc.match is None
+    with pytest.raises(RuntimeError):  # CPython's side of the divergence
+        re.Scanner([])
+
+
 def test_lazy_engine_not_built_until_needed():
     # A pattern that never matches empty produces identical results
     # and does not build the retry engine (behavioral smoke: results
