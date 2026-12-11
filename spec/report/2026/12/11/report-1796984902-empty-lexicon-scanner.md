@@ -3,12 +3,14 @@
 ### Done
 
 - `spec/docs/api.md:197-202`: the `Scanner objects` section now records
-  the one constructor divergence from `re`: an empty lexicon is a valid
-  empty sequence of `(pattern, action)` pairs, so
+  the empty-lexicon constructor divergence from `re`: an empty lexicon
+  is a valid empty sequence of `(pattern, action)` pairs, so
   `rurex.Scanner([]).scan("abc")` is `([], 'abc')`, while
   `re.Scanner([])` raises `RuntimeError: invalid SRE code` on 3.10
   through 3.15 — CPython builds a compound `BRANCH` with no
-  alternatives, and `_sre.compile` rejects it.
+  alternatives, and `_sre.compile` rejects it. The section's other
+  constructor divergences are listed under Future-task notes and keep
+  their own issues.
 - `tests/test_zero_width.py:75-86`:
   `test_scanner_empty_lexicon_is_accepted_where_re_raises` pins both
   sides next to the existing lexicon parity case: rurex's
@@ -60,10 +62,10 @@
 
 ### Spec/ADR amendments
 
-- [open] `spec/docs/overview.md:34` — the "Out of scope" list still says
-  module-level caching and `re.Scanner` "are not provided", though
-  ADR-0006 added the module functions and ADR-0009 the scanner. The list
-  needs a rewrite naming only what is genuinely out of scope
+- [open] Issue #75: `spec/docs/overview.md:34` — the "Out of scope" list
+  still says module-level caching and `re.Scanner` "are not provided",
+  though ADR-0006 added the module functions and ADR-0009 the scanner.
+  The list needs a rewrite naming only what is genuinely out of scope
   (backreferences, lookaround, recursion, locale-dependent matching).
 - [open] `spec/docs/index.md:47` — the ADR-0009 summary claims
   "`rurex.Scanner` mirrors `re.Scanner`"; it should name the empty
@@ -81,9 +83,9 @@
 
 ### Tooling/process
 
-- [open] `spec/skills/report_tracking.md:43,48` and
+- [open] Issue #74: `spec/skills/report_tracking.md:43,48` and
   `spec/skills/work.md:21` instruct
   `grep -rn "\[open\]|\[needs-decision\]" spec/report/`; GNU grep reads
   `|` in a BRE as a literal, so the command matches nothing and exits 1
-  while `rg -n '\[open\]|\[needs-decision\]' spec/report/` finds 249
+  while `rg -n '\[open\]|\[needs-decision\]' spec/report/` finds 252
   lines. Both files should say `rg -n` or `grep -rnE`.
