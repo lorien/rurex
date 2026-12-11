@@ -92,6 +92,19 @@ line inside a `tests/test_*.py` file. Anything else keeps the plan phase,
 and the staged diff is classified before the commit, so a code change cannot
 slip through on a text-only claim.
 
+## Agent skill: one PR review
+
+`.pi/skills/pr-review/SKILL.md` reviews an existing pull request in one
+pass. It reads the PR's live state (the diff with the surrounding code, the
+CI for the head SHA, the earlier reviews with the commits after them, and
+the issues whose bodies name the PR), composes one `COMMENT` review, and
+asks that every finding be fixed on the branch or tracked by an issue that
+names the PR. It never creates or edits an issue and never posts without a
+go-ahead: it shows the exact text and waits, so the trigger message is
+never consent. The entry point is `/pr-review <number>`
+(`.pi/prompts/pr-review.md`), and the skill also loads when a message
+contains that literal text. It does not merge.
+
 ## Merging
 
 `gh pr merge` occasionally returns a 5xx from the GraphQL API. Run by hand,
