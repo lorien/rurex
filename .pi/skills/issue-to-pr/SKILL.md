@@ -38,6 +38,19 @@ loop runs at the quality of the model the session uses.
   pattern (`rg -n 'fn step\(' src/regex.rs`), never a bare `file:line`; a
   bare line is allowed only when the reader can re-derive it. The round-0
   change inventory is the exception and uses `file:line` by design.
+- Evidence: paste the real output of every command you cite, in a fence
+  longer than any backtick run inside it. A search summarised as a line list
+  is the actual `rg` output, and a number is pasted rather than re-typed.
+  "Unverifiable here" is allowed only after showing the attempt
+  (`ls ~/.local/share/uv/python`, `python3.12 -c ...`).
+- `gh` fallback, on an HTTP 5xx only and never on a non-zero exit from red
+  checks: retry once, then use REST. Review:
+  `gh api repos/lorien/rurex/pulls/<n>/reviews -F body=@<file> -f event=COMMENT`
+  (`-F` reads the file, `-f` is a raw string). Checks:
+  `gh api repos/lorien/rurex/commits/<sha>/check-runs`. `gh pr create`, a
+  follow-up summary comment and an issue filed for an out-of-scope finding
+  get one retry, then stop. The loop never merges; the owner-facing recipe
+  is in `spec/docs/dev.md`.
 
 ## Author
 
@@ -51,9 +64,11 @@ loop runs at the quality of the model the session uses.
 - Round 0: return `PLAN:` plus the branch name, the files to touch, the
   predicted per-line change inventory (`file:line` with what changes there),
   the failing repro on `origin/main`, and the ADR number to take from
-  `spec/docs/index.md`. The plan goes to the plan reviewer, not the owner:
-  the owner has waived the plan-approval step of `spec/skills/work.md` for
-  this loop.
+  `spec/docs/index.md`. Paste the real output of every command the plan
+  cites. When the issue marks a change optional, say whether the plan takes
+  it and why; the gate classifies that decision. The plan goes to the plan
+  reviewer, not the owner: the owner has waived the plan-approval step of
+  `spec/skills/work.md` for this loop.
 - Round 1, once the plan reviewer answers `NO BLOCKERS`: branch
   `fix/<N>-<slug>` off `origin/main`, implement, create the report under
   `spec/report/YYYY/MM/DD/`, sync the docs, run the checks, then stop at the
@@ -122,15 +137,21 @@ then the PR review (at most five). Never merges.
   `var/issue-to-pr-<N>.md` and copy it verbatim into the implementation
   prompt, so the PR reviewer can confirm each one.
 - Size gate: round 0 returns a predicted per-line change inventory, which
-  must be non-empty when a code file is in scope. Skip the plan phase only
-  when every listed line is a markdown line outside a fenced block or a line
-  entirely a comment (`//`, `///`, `//!`, `#`); any other line, any
-  docstring, any string literal and any moved line keeps the gate.
+  must be non-empty whenever any file is in scope, tests included. Skip the
+  plan phase only when every listed line is a markdown line outside a fenced
+  block, a line entirely a comment (`//`, `///`, `//!`, `#`), or a line
+  inside a `tests/test_*.py` file; every other line (a docstring, a string
+  literal, a moved line, any executable line outside `tests/test_*.py`) and
+  any change under `tests/` in a file that is not `tests/test_*.py` (harness,
+  `conftest.py`, generators, expected data) keeps the gate. A test that pins
+  existing behaviour carries the risk of prose, and the PR review still
+  checks it.
 - Staging checkpoint: after `STAGED:`, read
   `git diff --cached --unified=0`. It must be non-empty; `-` lines, renames
   and moved code count as changed; read the enclosing lines of each `+`
-  line; any ambiguity resolves to executable. If an executable line changed
-  and the plan phase was skipped, write a `DEVIATION:` line naming it, reset
+  line; any ambiguity resolves to executable. If an executable line outside
+  `tests/test_*.py` changed and the plan phase was skipped, write a
+  `DEVIATION:` line naming it, reset
   the index to HEAD, remove only the files that round created (never a
   forced clean of ignored paths), and return to round 0 with the plan phase.
   Otherwise resume the author to commit, push and open the PR.

@@ -85,11 +85,22 @@ approval, and it reports `ALREADY DONE` instead of opening a PR when
 owner merges. `.pi/` resources load only after the project-trust decision.
 Both subagents inherit the session's model; the loop pins none.
 
-A change that only edits markdown, comments or docstrings skips the plan
+A change that only edits markdown, comments or test files skips the plan
 review: round 0 returns a line inventory, and the session skips the plan
-phase only when every listed line is text or a standalone comment. Code
-changes keep the plan phase, and the staged diff is classified before the
-commit, so a code change cannot slip through on a text-only claim.
+phase only when every listed line is markdown, a standalone comment, or a
+line inside a `tests/test_*.py` file. Anything else keeps the plan phase,
+and the staged diff is classified before the commit, so a code change cannot
+slip through on a text-only claim.
+
+## Merging
+
+`gh pr merge` occasionally returns a 5xx from the GraphQL API. Run by hand,
+with the token from `.env`:
+
+    set -a; . ./.env; set +a
+    gh api -X PUT repos/lorien/rurex/pulls/<n>/merge -f merge_method=squash
+
+The loop itself never merges; this is the owner's step.
 
 ## Benchmarks
 
