@@ -4,6 +4,16 @@
     {
       "host": "regexus",
       "bench": "synthetic",
+      "form": "cold-ucs4",
+      "threads": 1,
+      "floor_pct": 0.13,
+      "samples": 4,
+      "measured": "2026-12-08",
+      "recipe": "sides/pr9-align: 265a67f built with -C llvm-args=-align-all-functions=5"
+    },
+    {
+      "host": "regexus",
+      "bench": "synthetic",
       "form": "group-nonascii",
       "threads": 1,
       "floor_pct": -4.65,
@@ -14,12 +24,22 @@
     {
       "host": "regexus",
       "bench": "synthetic",
-      "form": "cold-ucs4",
+      "form": "split-str",
       "threads": 1,
-      "floor_pct": 0.13,
-      "samples": 4,
-      "measured": "2026-12-08",
-      "recipe": "sides/pr9-align: 265a67f built with -C llvm-args=-align-all-functions=5"
+      "floor_pct": -3.1,
+      "samples": 6,
+      "measured": "2026-12-11",
+      "recipe": "76ee27b rebuilt with -C llvm-args=-align-all-functions=5; floor side of the 2026-12-11 split-str run, 6 samples"
+    },
+    {
+      "host": "regexus",
+      "bench": "synthetic",
+      "form": "split-str",
+      "threads": 4,
+      "floor_pct": -1.46,
+      "samples": 6,
+      "measured": "2026-12-11",
+      "recipe": "76ee27b rebuilt with -C llvm-args=-align-all-functions=5; floor side of the 2026-12-11 split-str run, 6 samples"
     }
   ]
 }

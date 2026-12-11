@@ -2891,8 +2891,9 @@ pub(crate) fn substitute(
             // `repl` runs while this scope holds the bundle; what makes that
             // safe is the handoff's exclusive ownership, not the GIL (there is
             // none on a free-threaded build), and a rurex call from `repl`
-            // takes another slot. The literal template path above, which is
-            // the one that scans without calling back, still detaches.
+            // takes another slot, or the busy path when all four are held.
+            // The literal template path above, which is the one that scans
+            // without calling back, still detaches.
             let (out, n) = engine.with(|search, locs| {
                 let mut out: Vec<u8> = Vec::new();
                 let mut prev = 0usize;
@@ -2988,8 +2989,9 @@ pub(crate) fn substitute(
             // `repl` runs while this scope holds the bundle; what makes that
             // safe is the handoff's exclusive ownership, not the GIL (there is
             // none on a free-threaded build), and a rurex call from `repl`
-            // takes another slot. The literal template path above, which is
-            // the one that scans without calling back, still detaches.
+            // takes another slot, or the busy path when all four are held.
+            // The literal template path above, which is the one that scans
+            // without calling back, still detaches.
             let (out, n) = engine.with(|search, locs| {
                 let mut out = Vec::new();
                 let mut prev = 0usize;

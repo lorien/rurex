@@ -127,11 +127,11 @@ FORMS = {
     ),
     # A sequential rotation over 32 compiled patterns, one document each
     # (ADR-0030): on the old four-slot table every call missed and rebuilt
-    # a cold lazy DFA, and the handoff keeps one bundle per engine, so this
-    # round rebuilds nothing. It does not reach the 16-entry busy path,
-    # which needs more than four searches in flight on one engine. The
-    # patterns are Unicode-class based so the lazy DFA is not trivial to
-    # rebuild.
+    # a cold lazy DFA, and the handoff keeps each engine's four bundles
+    # with the engine, so this round reuses one and rebuilds nothing. It
+    # does not reach the 16-entry busy path, which needs more than four
+    # searches in flight on one engine. The patterns are Unicode-class
+    # based so the lazy DFA is not trivial to rebuild.
     "rotating-32": Form(
         storage="ascii",
         patterns=tuple(

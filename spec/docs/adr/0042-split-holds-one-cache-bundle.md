@@ -38,6 +38,25 @@ them, so that row cannot separate the change from noise either way. Its
 instruction ratio is over the whole point process, corpus load included,
 so it understates the loop's share.
 
+### How this was decided
+
+The decision rule was registered before any run: keep the hoist iff the
+decisive row's wall median is at most -2.0% with a 95% CI entirely below
+0, the layout floor measured on that row is smaller than the delta, and
+the instruction ratio is at most 0.0%. The plan named the telegram
+`--op split` row as decisive, and that row failed: -0.37% [-0.79,
++0.10], inside both floors. `split-str` did not exist then; it was added
+after the decisive row missed, because the issue's premise is a 50k-piece
+call and the corpus row has about one piece per post. The one-call
+result above therefore is post-hoc endpoint selection: plotting a second
+row after the first failed is how a null becomes a win, and on its own
+it would not settle the question. It is kept as corroborating evidence,
+not as a pre-registered pass: the thresholds were then applied to it,
+unchanged, and it cleared them by a wide margin (-9.20% against a -3.10%
+layout floor, instructions -4.79%), and the mechanism is the same one
+PR #9 already removed from `sub`. A future reader should treat the
+corpus row as inconclusive and the one-call row as exploratory.
+
 ## Decision
 
 1. **`split_from` takes one bundle for the whole loop**, in both the
@@ -53,17 +72,24 @@ so it understates the loop's share.
    four are held (ADR-0030), and never this bundle.
 3. **The per-piece cost is measured on the one-call shape**, because the
    corpus row cannot see it. `split-str` was added to
-   `benchmarks/synthetic.py` for that, and the results above are from
-   `benchmarks/ab.py --bench synthetic --forms split-str`.
+   `benchmarks/synthetic.py` after the decisive row failed (see "How
+   this was decided"); its results are from
+   `benchmarks/ab.py --bench synthetic --forms split-str`, and the layout
+   floors it measured are stored in `benchmarks/floors.json` so a later
+   A/B on that row is bounded.
 
 ## Alternatives rejected
 
 - **Keep one bundle per piece.** Measured above: 9.2% of a single 256 KB
   split at one thread, well outside both floors, and nothing gained on
   the corpus row. PR #9 removed the same shape from `sub`.
-- **Decide on the corpus row alone.** It fails a pre-registered -2%
+- **Decide on the corpus row alone.** It fails the pre-registered -2%
   threshold and sits inside both floors; it says the corpus workload is
-  call-bound, not that the change does nothing.
+  call-bound, not that the change does nothing. Recorded rather than
+  acted on, because the row cannot see the cost this decision is about.
+- **Read the one-call row as a pre-registered pass.** It is not one: the
+  row was added after the decisive row failed. The decision rests on the
+  mechanism plus that exploratory measurement.
 - **Detach the GIL around the whole split loop.** The loop builds Python
   values per piece, and `split` has no literal-template path that scans
   without calling back. A release would need the spans collected first,

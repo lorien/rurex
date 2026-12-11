@@ -19,11 +19,12 @@ and per-match handoff in `split_from`
   scan's GIL release depends on the haystack's size and on
   `HayKeep::detachable()` (`src/regex.rs:885`), which is what the
   test's own two `str` haystacks hold constant.
-- Item 4: both `sub` comment sites (`src/regex.rs:2877`, `2974`) now
+- Item 4: both `sub` comment sites (`src/regex.rs:2888`, `2986`) now
   say the loop never detaches (`per_step`), that a callable `repl` runs
   while the scope holds the bundle, that the handoff's exclusive
   ownership is what makes that safe (there is no GIL on a free-threaded
-  build), and that a rurex call from `repl` takes another slot.
+  build), and that a rurex call from `repl` takes another slot or, all
+  four held, the busy path.
 - Item 5: `benchmarks/synthetic.py`'s `rotating-32` comment and the
   `dev.md` paragraph describe the old four-slot table and the
   sequential round that rebuilds nothing; the busy path is reached only
@@ -61,13 +62,24 @@ and per-match handoff in `split_from`
     (4t) on the single-call row, +0.26% and -2.24% on the corpus row;
     layout (a re-layout rebuild) -3.10% and -1.46%, -0.18% and +0.14%.
   The single-call delta is outside both floors; the corpus row is
-  inside them, so it cannot separate the change from noise. The decision
-  and both shapes are recorded in ADR-0042.
-- The `split-str` form was added to `benchmarks/synthetic.py` (one
-  `split` call on the fixed 256 KB document, a list digest as its
-  `check`), with `ab.FORMS_DEFAULTS`, `tests/test_bench_harness.py`'s
-  registry and `dev.md` updated. The corpus `--op split` row has about
-  one piece per call, so a per-piece cost needs the single-call shape.
+  inside them, so it cannot separate the change from noise.
+- The pre-registered rule (wall median at most -2.0%, CI entirely below
+  0, layout floor smaller than the delta, instructions at most 0.0%)
+  named the telegram row decisive, and that row failed. `split-str` did
+  not exist when the rule was registered: it was added to
+  `benchmarks/synthetic.py` after the decisive row missed (one `split`
+  call on the fixed 256 KB document, a list digest as its `check`, with
+  `ab.FORMS_DEFAULTS`, `tests/test_bench_harness.py`'s registry and
+  `dev.md` updated). The -9.20%/-7.73% one-call result is therefore
+  post-hoc endpoint selection, not a pre-registered pass; it is kept as
+  corroborating evidence for the mechanism PR #9 already applied to
+  `sub`, and the same thresholds applied unchanged to it. ADR-0042 says
+  this in its "How this was decided" section.
+- The `split-str` layout floors measured in that run (-3.10% at one
+  thread, -1.46% at four, 6 samples, base 76ee27b rebuilt with
+  `-C llvm-args=-align-all-functions=5`) are stored in
+  `benchmarks/floors.json`, so a later A/B on the row is bounded
+  instead of printing "no layout floor".
 - Item 9: `spec/docs/testing.md` gained the dependency-bump re-check of
   the two `meta::Config` values `Engine::new` copies (`10 MiB`
   `nfa_size_limit`, `2 MiB` `hybrid_cache_capacity`, pinned by
@@ -75,7 +87,7 @@ and per-match handoff in `split_from`
   decision 5), naming `engine_agrees_with_the_regex_crate` as the test
   that pins the size limit and saying the cache capacity has none; the
   comment in `src/engine_cache.rs:107` points at that step.
-- `spec/docs/architecture.md:180` now names a whole `split` loop among
+- `spec/docs/architecture.md:182` now names a whole `split` loop among
   the call sites that fill capture scratch from one bundle.
 - Checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D
   warnings` (also with `--features counters`), `cargo test` (109
@@ -94,14 +106,14 @@ and per-match handoff in `split_from`
   (`caches` 40 then 0) is the pin.
 - `spec/docs/dev.md:210` — `bytes-like-match` "copies its input" —
   false: `Match` on a bytes-like goes through `HayKeep::Buffer`
-  (`src/regex.rs:885`), and `tests/test_one_shot_bytes_like.py:214`
+  (`src/regex.rs:885`), and `tests/test_one_shot_bytes_like.py:222`
   asserts `copied == 0` on a build that borrows. Rewritten with the
   abi3/strided-view exception.
 - `spec/docs/api.md:135` — `finditer` "the GIL is released around each
   scan step" — false: the step is `per_step` (`src/regex.rs:382`),
   which runs the closure directly; `spec/docs/architecture.md:111-117`
   already said so. Rewritten.
-- `spec/docs/architecture.md:180` — the bundle's call-site list — read
+- `spec/docs/architecture.md:182` — the bundle's call-site list — read
   against `src/regex.rs:1791` (`split_from`): a whole split loop now
   fills scratch from one bundle. Updated.
 - `spec/docs/testing.md:183` — new re-check step for the two
@@ -122,6 +134,9 @@ and per-match handoff in `split_from`
   `result_check`) and `benchmarks/ab.py:83` — the new `split-str` form —
   `tests/test_bench_harness.py` (86 passed) and the two synthetic A/B
   runs.
+- `benchmarks/floors.json` — the stored floor for the new row — read
+  back with `floors.lookup(..., "synthetic", "split-str", 1)` and `4`;
+  the two records say 6 samples and the re-layout recipe.
 
 Measurement commands, run in a copy of the repository on the benchmark
 host (`regexus`) with `python3` 3.13.5, `perf stat` for instructions,
@@ -161,9 +176,11 @@ keep the hoist iff the decisive row's wall median is at most -2.0%
 with a 95% CI entirely below 0, the layout floor measured on that row
 is smaller than the delta, and the instruction ratio is at most 0.0%.
 The plan named the telegram row decisive, and it failed the threshold
-(-0.37%); the issue's premise is the 50k-piece call, which the plan's
-command cannot show, so the same rule was applied to the `split-str`
-row and passed. Both rows are reported above.
+(-0.37%). `split-str` was added afterwards, so applying the same
+thresholds to it is post-hoc endpoint selection, not a pre-registered
+pass: the change is kept on the mechanism plus that exploratory row,
+which is what ADR-0042's "How this was decided" section says. Both
+rows are reported above.
 
 ### Spec/ADR amendments
 
@@ -192,6 +209,10 @@ row and passed. Both rows are reported above.
 - [open] The telegram point's instruction ratio is over the whole child
   process (corpus load included), because the corpus point reports no
   call count; it understates the instruction share of the timed loop.
+- [open] Issue #69: `FindIter::step`'s doc comment (`src/regex.rs:3186`)
+  still says "releasing the GIL around the scan", the claim this change
+  corrected in `api.md`. Filed separately as pre-existing, with the
+  `per_step` rationale as the fix.
 
 ### Tooling/process
 
