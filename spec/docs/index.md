@@ -189,6 +189,10 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   a possessive quantifier still compiles as nested repetition but emits
   `rurex.PossessiveQuantifierWarning` for each modifier once the pattern
   has compiled, in `compile`, `compile_set` and `Scanner`.
+- [adr/0042-split-holds-one-cache-bundle.md](adr/0042-split-holds-one-cache-bundle.md) —
+  `split` takes one cache bundle for its whole loop like `sub`: -9.2%
+  wall on a single 256 KB split, while the telegram `--op split` row has
+  about one piece per call and cannot show a per-piece cost.
 
 Workflow files (report/ADR lifecycle, session workflow) live in
 `spec/skills/`.

@@ -195,7 +195,9 @@ def test_ascii_pos_near_the_end_does_the_work_of_pos_zero(counted, method):
     assert call(p, small, 0) is not None and call(p, big, 1_000_000) is not None
     at_zero = counted(lambda: call(p, small, 0))
     near_end = counted(lambda: call(p, big, 1_000_000))
-    # Whether a scan releases the GIL depends on the haystack's size alone.
+    # Whether a scan releases the GIL depends on the haystack's size and on
+    # `HayKeep::detachable()`. Both haystacks here are `str`, which is
+    # detachable, so size is the only variable between the two calls.
     near_end.pop("detached"), at_zero.pop("detached")
     assert near_end == at_zero
     assert near_end["walked"] <= 1  # the matched "b" at most

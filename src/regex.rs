@@ -62,7 +62,9 @@ pub struct Regex {
     /// other look-around assertions. Built from the same source and
     /// configuration, with its own caches (`engine_cache`). Boxed because an
     /// `Engine` is over-aligned (see the alignment guard at the end of the file).
-    start_anchored: OnceLock<Box<Engine>>,
+    /// A failed build is cached too, with its message, so racing or
+    /// repeated first matches neither compile twice nor reword the error.
+    start_anchored: OnceLock<Result<Box<Engine>, String>>,
     /// Lazily built must-advance engine for CPython >=3.7 zero-width
     /// iteration (see `cpython_step`); built on the first empty
     /// match ever encountered. `None` = not yet built or failed to
@@ -1159,6 +1161,22 @@ pub(crate) fn warn_possessive(
     Ok(())
 }
 
+/// The start-anchored engine of a pattern, built at most once.
+///
+/// `get_or_init` owns the build, so concurrent first `match` calls on one
+/// pattern compile once and all read the same answer: an engine, or the
+/// message a failed build produced (kept, so every later call reports the
+/// same text instead of compiling again). Building first and initialising
+/// with the result instead lets every thread that reads the empty cell
+/// compile its own engine, and the losers are then dropped with their
+/// engine ids consumed.
+fn start_anchored_cache(
+    cell: &OnceLock<Result<Box<Engine>, String>>,
+    make: impl FnOnce() -> Result<Box<Engine>, String>,
+) -> Result<&Engine, &str> {
+    cell.get_or_init(make).as_deref().map_err(String::as_str)
+}
+
 impl Regex {
     /// Shared compile path for the constructor and `rurex.compile`.
     pub(crate) fn build(pattern: &Bound<'_, PyAny>, flags: u32) -> PyResult<Self> {
@@ -1472,26 +1490,27 @@ impl Regex {
     ///
     /// The engine accepted this pattern under this configuration, so the
     /// build cannot fail unless it is not the same pattern text; that is
-    /// reported as an error rather than answered. A failed build is not
-    /// cached: the next call builds again.
+    /// reported as an error rather than answered, and the message is
+    /// cached like the engine.
     fn start_anchored(&self) -> PyResult<&Engine> {
-        if let Some(engine) = self.start_anchored.get() {
-            return Ok(engine);
-        }
-        let bytes_mode = matches!(self.inner, Inner::Bytes(_));
-        let text: &str = match &self.src {
-            Pattern::Text(s) => s,
-            Pattern::Bytes(b) => std::str::from_utf8(b).map_err(|_| {
-                PyRuntimeError::new_err("a bytes pattern the engine accepted is not UTF-8")
-            })?,
-        };
-        let built = Engine::new(text, &self.cfg, bytes_mode).map_err(|e| {
-            PyRuntimeError::new_err(format!(
-                "the pattern parsed by the engine does not build as a start-anchored engine under its own configuration: {}",
-                e.message
-            ))
-        })?;
-        Ok(self.start_anchored.get_or_init(|| Box::new(built)))
+        start_anchored_cache(&self.start_anchored, || {
+            let bytes_mode = matches!(self.inner, Inner::Bytes(_));
+            let text: &str = match &self.src {
+                Pattern::Text(s) => s,
+                Pattern::Bytes(b) => std::str::from_utf8(b).map_err(|_| {
+                    "a bytes pattern the engine accepted is not UTF-8".to_string()
+                })?,
+            };
+            Engine::new(text, &self.cfg, bytes_mode)
+                .map(Box::new)
+                .map_err(|e| {
+                    format!(
+                        "the pattern parsed by the engine does not build as a start-anchored engine under its own configuration: {}",
+                        e.message
+                    )
+                })
+        })
+        .map_err(|message| PyRuntimeError::new_err(message.to_string()))
     }
 
     /// Shared `match`/`prefixmatch` implementation (kept out of
@@ -1787,75 +1806,88 @@ impl Regex {
         match (hay, &slf.inner) {
             (Hay::Text(s, mapped, _), Inner::Text(engine)) => {
                 let retry = slf.retry_engine().map(Arc::as_ref);
-                let mut prev = 0usize;
-                let mut scan = 0usize;
-                let mut n = 0usize;
-                let mut pending: Option<usize> = None;
-                loop {
-                    if maxsplit != 0 && n == maxsplit {
-                        break;
+                // One cache bundle for the whole split: `spans_at_*` reads
+                // into the bundle this scope holds, instead of taking one
+                // per piece (ADR-0030). The pieces are Python values built
+                // while the bundle is held, so a finalizer that calls back
+                // into this pattern can run inside that scope; it takes
+                // another slot (or the busy path), never this bundle.
+                engine.with(|search, locs| -> PyResult<()> {
+                    let mut prev = 0usize;
+                    let mut scan = 0usize;
+                    let mut n = 0usize;
+                    let mut pending: Option<usize> = None;
+                    loop {
+                        if maxsplit != 0 && n == maxsplit {
+                            break;
+                        }
+                        let Some(spans) = per_step(|| {
+                            cpython_step(
+                                s.as_bytes(),
+                                scan,
+                                &mut pending,
+                                |at| spans_at_text(search, &mut *locs, s, at),
+                                retry,
+                                |p| next_boundary(s, p),
+                            )
+                        }) else {
+                            break;
+                        };
+                        let (sb, se) = spans[0].expect("group 0 always matches");
+                        items.push(text_result(py, &s[prev..sb], mapped)?.into_any());
+                        for span in spans.iter().skip(1) {
+                            items.push(match span {
+                                Some((a, b)) => text_result(py, &s[*a..*b], mapped)?.into_any(),
+                                None => py.None().into_bound(py),
+                            });
+                        }
+                        prev = se;
+                        pending = advance_after(&spans, &mut scan).or(pending);
+                        n += 1;
                     }
-                    let Some(spans) = per_step(|| {
-                        cpython_step(
-                            s.as_bytes(),
-                            scan,
-                            &mut pending,
-                            |at| captures_spans_text(engine, s, at),
-                            retry,
-                            |p| next_boundary(s, p),
-                        )
-                    }) else {
-                        break;
-                    };
-                    let (sb, se) = spans[0].expect("group 0 always matches");
-                    items.push(text_result(py, &s[prev..sb], mapped)?.into_any());
-                    for span in spans.iter().skip(1) {
-                        items.push(match span {
-                            Some((a, b)) => text_result(py, &s[*a..*b], mapped)?.into_any(),
-                            None => py.None().into_bound(py),
-                        });
-                    }
-                    prev = se;
-                    pending = advance_after(&spans, &mut scan).or(pending);
-                    n += 1;
-                }
-                items.push(text_result(py, &s[prev..], mapped)?.into_any());
+                    items.push(text_result(py, &s[prev..], mapped)?.into_any());
+                    Ok(())
+                })?;
             }
             (Hay::Bytes(b), Inner::Bytes(engine)) => {
                 let retry = slf.retry_engine().map(Arc::as_ref);
-                let mut prev = 0usize;
-                let mut scan = 0usize;
-                let mut n = 0usize;
-                let mut pending: Option<usize> = None;
-                loop {
-                    if maxsplit != 0 && n == maxsplit {
-                        break;
+                // Byte-mode counterpart of the text arm above.
+                engine.with(|search, locs| -> PyResult<()> {
+                    let mut prev = 0usize;
+                    let mut scan = 0usize;
+                    let mut n = 0usize;
+                    let mut pending: Option<usize> = None;
+                    loop {
+                        if maxsplit != 0 && n == maxsplit {
+                            break;
+                        }
+                        let Some(spans) = per_step(|| {
+                            cpython_step(
+                                b,
+                                scan,
+                                &mut pending,
+                                |at| spans_at_bytes(search, &mut *locs, b, at),
+                                retry,
+                                |p| p + 1,
+                            )
+                        }) else {
+                            break;
+                        };
+                        let (sb, se) = spans[0].expect("group 0 always matches");
+                        items.push(PyBytes::new(py, &b[prev..sb]).into_any());
+                        for span in spans.iter().skip(1) {
+                            items.push(match span {
+                                Some((a, e)) => PyBytes::new(py, &b[*a..*e]).into_any(),
+                                None => py.None().into_bound(py),
+                            });
+                        }
+                        prev = se;
+                        pending = advance_after(&spans, &mut scan).or(pending);
+                        n += 1;
                     }
-                    let Some(spans) = per_step(|| {
-                        cpython_step(
-                            b,
-                            scan,
-                            &mut pending,
-                            |at| captures_spans_bytes(engine, b, at),
-                            retry,
-                            |p| p + 1,
-                        )
-                    }) else {
-                        break;
-                    };
-                    let (sb, se) = spans[0].expect("group 0 always matches");
-                    items.push(PyBytes::new(py, &b[prev..sb]).into_any());
-                    for span in spans.iter().skip(1) {
-                        items.push(match span {
-                            Some((a, e)) => PyBytes::new(py, &b[*a..*e]).into_any(),
-                            None => py.None().into_bound(py),
-                        });
-                    }
-                    prev = se;
-                    pending = advance_after(&spans, &mut scan).or(pending);
-                    n += 1;
-                }
-                items.push(PyBytes::new(py, &b[prev..]).into_any());
+                    items.push(PyBytes::new(py, &b[prev..]).into_any());
+                    Ok(())
+                })?;
             }
             _ => unreachable!(),
         }
@@ -2855,9 +2887,12 @@ pub(crate) fn substitute(
             let endpos = text_endpos(string, None)?;
             // One cache bundle for the whole scan: `spans_at_*` reads into the
             // bundle this scope holds, instead of taking one per match
-            // (ADR-0030). The loop keeps the GIL, so a callable `repl` can
-            // run inside it; the literal template path above, which is the
-            // one that scans without calling back, still detaches.
+            // (ADR-0030). The loop never detaches (`per_step`), so a callable
+            // `repl` runs while this scope holds the bundle; what makes that
+            // safe is the handoff's exclusive ownership, not the GIL (there is
+            // none on a free-threaded build), and a rurex call from `repl`
+            // takes another slot. The literal template path above, which is
+            // the one that scans without calling back, still detaches.
             let (out, n) = engine.with(|search, locs| {
                 let mut out: Vec<u8> = Vec::new();
                 let mut prev = 0usize;
@@ -2949,9 +2984,12 @@ pub(crate) fn substitute(
             let endpos = b.len();
             // One cache bundle for the whole scan: `spans_at_*` reads into the
             // bundle this scope holds, instead of taking one per match
-            // (ADR-0030). The loop keeps the GIL, so a callable `repl` can
-            // run inside it; the literal template path above, which is the
-            // one that scans without calling back, still detaches.
+            // (ADR-0030). The loop never detaches (`per_step`), so a callable
+            // `repl` runs while this scope holds the bundle; what makes that
+            // safe is the handoff's exclusive ownership, not the GIL (there is
+            // none on a free-threaded build), and a rurex call from `repl`
+            // takes another slot. The literal template path above, which is
+            // the one that scans without calling back, still detaches.
             let (out, n) = engine.with(|search, locs| {
                 let mut out = Vec::new();
                 let mut prev = 0usize;
@@ -3744,5 +3782,79 @@ mod tests {
     #[test]
     fn a_scan_over_writable_memory_keeps_the_gil_at_any_size() {
         assert!(!detached(false, 10 * GIL_RELEASE_MIN_HAY));
+    }
+
+    /// Four threads released together all find the start-anchored cell
+    /// empty. The build runs inside `get_or_init`, so exactly one compiles
+    /// and the other three read its engine; building first and initialising
+    /// with the result instead makes every thread compile, and the losers
+    /// are dropped with their engine ids consumed.
+    ///
+    /// The wait inside the builder is what makes the reverted shape fail
+    /// rather than pass by luck: it holds the first builder until the other
+    /// threads arrive, which with the build outside the lock they do. With
+    /// the build inside the lock only one thread can be in the builder, so
+    /// the wait times out.
+    #[test]
+    fn a_racing_first_match_builds_the_start_anchored_engine_once() {
+        use std::sync::Barrier;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        const THREADS: usize = 4;
+        let cell = Arc::new(OnceLock::new());
+        let builds = Arc::new(AtomicUsize::new(0));
+        let start = Arc::new(Barrier::new(THREADS));
+        let handles: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let (cell, builds, start) = (cell.clone(), builds.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    let engine = start_anchored_cache(&cell, || {
+                        builds.fetch_add(1, Ordering::SeqCst);
+                        let deadline = Instant::now() + Duration::from_millis(250);
+                        while builds.load(Ordering::SeqCst) < THREADS && Instant::now() < deadline {
+                            std::thread::yield_now();
+                        }
+                        let cfg = crate::flags::Config::default();
+                        Engine::new(r"\w+", &cfg, false)
+                            .map(Box::new)
+                            .map_err(|e| e.message)
+                    })
+                    .unwrap();
+                    engine as *const Engine as usize
+                })
+            })
+            .collect();
+        let seen: Vec<usize> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(
+            builds.load(Ordering::SeqCst),
+            1,
+            "the engine was built twice"
+        );
+        assert!(
+            seen.iter().all(|&p| p == seen[0]),
+            "threads saw different engines"
+        );
+    }
+
+    /// A build that fails is cached too: the second call does not run the
+    /// builder again and reports the first call's message, so two racing
+    /// first matches cannot answer with two different errors.
+    #[test]
+    fn a_failed_start_anchored_build_is_cached_with_its_message() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cell: OnceLock<Result<Box<Engine>, String>> = OnceLock::new();
+        let builds = AtomicUsize::new(0);
+        let make = || {
+            builds.fetch_add(1, Ordering::SeqCst);
+            Err("does not build as a start-anchored engine".to_string())
+        };
+        for _ in 0..2 {
+            let message = start_anchored_cache(&cell, make).err().unwrap();
+            assert_eq!(message, "does not build as a start-anchored engine");
+        }
+        assert_eq!(builds.load(Ordering::SeqCst), 1, "the build was retried");
     }
 }

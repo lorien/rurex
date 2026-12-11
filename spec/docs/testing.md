@@ -180,7 +180,13 @@ directions. Regenerate the ledger with
 `python tests/rustregex/gen_expected.py` after driver changes or
 corpus re-vendoring, then re-review the diff. When `Cargo.lock`'s
 regex version bumps, re-vendor the corpus at the matching tag and
-re-triage.
+re-triage, and also re-check the two engine-config values `Engine::new`
+copies from the crate (`src/engine_cache.rs:107-115`, ADR-0030
+decision 5) against the new `regex::builders`: the 10 MiB
+`nfa_size_limit` and the 2 MiB `hybrid_cache_capacity`. The size limit
+is pinned by `engine_agrees_with_the_regex_crate` (the `\pL{1000}`
+case trips it); the cache capacity is observable from no test at all,
+so that line is read by hand.
 
 The ledgers are the Python 3.13 baseline, and `gen_expected.py` runs
 only on 3.13. The live-`re` oracle answers some cases differently on

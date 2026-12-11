@@ -67,11 +67,15 @@ struct Bundle {
 
 impl Bundle {
     fn new(re: &meta::Regex) -> Self {
-        counters::add(Counter::Caches, 1);
-        Bundle {
+        // Built first, then counted: the counter counts bundles that exist,
+        // so a construction that panics leaves no phantom one behind (the
+        // rest of the guard around it is `Handoff::take`).
+        let bundle = Bundle {
             cache: re.create_cache(),
             locs: Locs(re.create_captures()),
-        }
+        };
+        counters::add(Counter::Caches, 1);
+        bundle
     }
 }
 
@@ -102,9 +106,10 @@ impl Engine {
             .configure(
                 // `regex::builders`' own defaults, as of regex 1.13 and
                 // regex-automata 0.4.18. The size-limit message is pinned by
-                // `engine_agrees_with_the_regex_crate`, but the hybrid cache
-                // capacity is observable from no test at all: re-check both
-                // lines by hand when either crate is bumped.
+                // `engine_agrees_with_the_regex_crate`; the hybrid cache
+                // capacity is observable from no test at all. Re-check both
+                // lines by hand on a crate bump, as `testing.md`'s re-check
+                // step says (ADR-0030 decision 5).
                 meta::Config::new()
                     .nfa_size_limit(Some(10 * (1 << 20)))
                     .hybrid_cache_capacity(2 * (1 << 20))

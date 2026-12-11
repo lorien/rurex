@@ -82,7 +82,8 @@ FORMS_DEFAULTS = {
     "homepage": "str,bytes",
     "synthetic": (
         "literal-str,literal-bytes,group-str,group-nonascii,zero-width,"
-        "mapped-sub,cold-ucs4,window-search,rotating-32,bytes-like-match"
+        "mapped-sub,cold-ucs4,window-search,rotating-32,bytes-like-match,"
+        "split-str"
     ),
 }
 

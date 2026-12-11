@@ -50,10 +50,13 @@
   [acted — the flat findall path (find_at, one span buffer) removed
   the per-match Captures/Vec allocations; the 2026-10-18 suite re-run
   measures ×1.74 at 160/KB.]
-- [open] `FindIter::step` still releases the GIL per match and builds
+- [acted] `FindIter::step` still releases the GIL per match and builds
   a `Match` per match — by design (API returns Match objects), but a
   detach-only-when-haystack-remaining-is-large heuristic could shave
-  dense `finditer` loops.
+  dense `finditer` loops. [acted — the premise was wrong: an iterator
+  step runs in `per_step`, which never detaches, so there is no
+  per-match release to tune; `api.md` claimed the release and is
+  corrected.]
 
 ### Tooling/process
 

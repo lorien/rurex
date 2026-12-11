@@ -201,13 +201,21 @@ cold UCS-to-UTF-8 transcode probe, and a windowed search:
 `--forms` names one scenario per form (`synthetic.py` lists them; the
 registry is `FORMS`), and every document holds the same number of
 characters and marker tokens, so a row difference is a difference in the
-operation or in the storage kind. Three of the forms measure shapes the
+operation or in the storage kind. Four of the forms measure shapes the
 corpus runs cannot: `rotating-32` rotates a round over 32 compiled
-patterns on one document (a per-thread cache table's cliff),
+patterns on one document, a shape the old four-slot per-thread table
+rebuilt a cold lazy DFA for on nearly every call (the handoff keeps one
+bundle per engine, so a sequential round now rebuilds nothing and only
+more than four searches in flight on one engine reach the busy path),
 `bytes-like-match` calls `match(buf, pos)` at every position of a
-`bytearray` (a one-shot call that copies its input), and `window-search`
+`bytearray` (a one-shot call that reads it in place through a held
+buffer export, ADR-0031; the abi3 wheel and a strided view still copy
+it), `window-search`
 reads `search(s, len - 8, len)` on a cold string, so its cost must not
-follow the document length. That last row is the one the window-bounded
+follow the document length, and `split-str` splits one large document,
+where a per-piece cost is a per-call cost (the corpus `--op split` row
+holds about one piece per short post, so its million calls hide it).
+The `window-search` row is the one the window-bounded
 transcode makes possible; before it, every such call encoded the whole
 string. A point reports a `check` field — a checksum of its result — and
 the driver aborts when the two sides disagree, because a build that

@@ -24,9 +24,10 @@ Two properties the driver relies on:
 - `check` — every point reports a checksum of its result, so `ab.py` can
   abort when the two sides did different work (a build that skips work
   would otherwise read as a speedup).
-- `rotating-32` and `bytes-like-match` time a rotation over many patterns
-  and a `match(buf, pos)` call on a mutable buffer, the two shapes the
-  engine-cache and buffer-borrowing changes are measured on.
+- `rotating-32`, `bytes-like-match` and `split-str` time a rotation over
+  many patterns, a `match(buf, pos)` call on a mutable buffer and one
+  split of a large document: the shapes the engine-cache,
+  buffer-borrowing and per-piece cache-handoff changes are measured on.
 
 - `cold-ucs4` and `mapped-sub` hand every round `COLD_STRINGS` new
   documents and time a rotation over them, so a call never reads the
@@ -124,11 +125,13 @@ FORMS = {
         storage="ucs2", pattern=r"\w", op="search", repl=None, fresh=True,
         window=(8, 0),
     ),
-    # A rotation over more patterns than a small per-thread table holds
+    # A sequential rotation over 32 compiled patterns, one document each
     # (ADR-0030): on the old four-slot table every call missed and rebuilt
-    # a cold lazy DFA, and 32 also exceeds the 16-entry busy-path table, so
-    # LRU eviction is exercised too. The patterns are Unicode-class based
-    # so the lazy DFA is not trivial to rebuild.
+    # a cold lazy DFA, and the handoff keeps one bundle per engine, so this
+    # round rebuilds nothing. It does not reach the 16-entry busy path,
+    # which needs more than four searches in flight on one engine. The
+    # patterns are Unicode-class based so the lazy DFA is not trivial to
+    # rebuild.
     "rotating-32": Form(
         storage="ascii",
         patterns=tuple(
@@ -143,6 +146,11 @@ FORMS = {
     "bytes-like-match": Form(
         storage="bytes", pattern=rb"\S+", op="match", mutable=True
     ),
+    # One `split` call on a document with a separator everywhere: the
+    # per-piece cost (`Engine::with` around each piece, ADR-0030) is a
+    # per-call cost here, which the corpus run cannot show (its posts
+    # hold about one piece each, and the call overhead dominates).
+    "split-str": Form(storage="ascii", pattern=r"\s+", op="split"),
 }
 
 class Call(NamedTuple):
@@ -177,6 +185,13 @@ def result_check(value):
             "chars": len(value),
             "sha1": hashlib.sha1(value.encode("utf-8", "surrogatepass"))
             .hexdigest()[:16],
+        }
+    if isinstance(value, list):
+        # A `split` result: the piece count and a digest over the pieces.
+        return {
+            "kind": "list",
+            "count": len(value),
+            "sha1": hashlib.sha1(json.dumps(value).encode()).hexdigest()[:16],
         }
     if value is None:
         return {"kind": "miss"}
@@ -248,6 +263,9 @@ def build(form):
     elif form.op == "search":
         def one(doc):
             return rx.search(doc)
+    elif form.op == "split":
+        def one(doc):
+            return rx.split(doc)
     else:
         sub = rx.sub
 

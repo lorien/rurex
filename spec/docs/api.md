@@ -133,7 +133,9 @@ translated to engine byte offsets internally.
   groups; unmatched groups are the empty string (like `re.findall`;
   `re.split` is the method that yields `None`).
 - `finditer(text, pos=0, endpos=None) -> FindIter` — a lazy iterator
-  of `Match`; the GIL is released around each scan step.
+  of `Match`; each step scans with the GIL held (`per_step`: a step
+  ends just past the previous match, so a handoff would not be repaid,
+  ADR-0014).
 - `count(text, pos=0, endpos=None) -> int` — the number of matches in
   the window, exactly `len(finditer(text, pos, endpos))` and therefore
   `len(findall(...))`: same window, same left-to-right advancement,

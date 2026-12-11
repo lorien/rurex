@@ -66,9 +66,12 @@
   a large document lost any thread scaling against the previous
   per-match detach (it removed 50k GIL release/acquire pairs, so the
   expectation is a gain, but it is unmeasured).
-- [open] `split_from` still enters `Engine::with` once per split through
+- [acted] `split_from` still enters `Engine::with` once per split through
   `captures_spans_text`. Same shape as the `sub` cost fixed here, small in
-  practice, not measured.
+  practice, not measured. [acted — one bundle now wraps each split loop;
+  measured on the benchmark host: -9.20% wall [-9.55, -8.89] and -4.79%
+  instructions on one 256 KB split, -0.37% [-0.79, +0.10] on the telegram
+  `--op split` row (ADR-0042).]
 - [open] The contributor plans PGO release wheels. Note in that work that
   a checked-in profile is also the fix for the layout lottery, and that
   arm64 gains (up to ~30%) will not transfer verbatim to x86-64.

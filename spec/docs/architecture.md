@@ -178,8 +178,9 @@ stored program.
   stale entry of a dropped engine is never hit again). Storage is at most
   four bundles per engine, freed with the pattern, plus 16 per thread.
 - The capture scratch is part of that bundle, so a `search`, a
-  `finditer` step, a scanner step, a step of `sub`'s general path or a
-  grouped `findall` match fills scratch instead of allocating a `Captures` (see
+  `finditer` step, a scanner step, the loop of `sub`'s general path, a
+  whole `split` loop or a grouped `findall` match fills scratch instead
+  of allocating a `Captures` (see
   [adr/0017-thread-local-capture-locations.md](adr/0017-thread-local-capture-locations.md),
   whose scratch location ADR-0030 changed). The `fullmatch` and
   start-anchored engines are built on first use and own their own
