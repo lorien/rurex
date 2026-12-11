@@ -269,14 +269,15 @@ depends on an object layout that differs between interpreters (GIL vs
 free-threaded object headers, `wstr_length` before 3.12, the widened
 `state.interned` on free-threaded builds). That layout is **detected
 and validated once per process** when the module is imported; if
-validation fails, the module falls back to `PyUnicode_AsUTF8AndSize`
-and behaves exactly as if the fast path did not exist. Never hard-code
-those offsets. The validation also builds `str` subclass instances to
-prove the non-compact `data` pointer. The cell is a `PyOnceLock`, so a
-thread waiting on it is detached and cannot deadlock a free-threaded
-stop-the-world collection; detection runs at import, so a finalizer
-that calls rurex cannot re-enter it during a first call (ADR-0032,
-decisions 6 and 7).
+validation fails, a `str` is read one code point at a time through
+`PyUnicode_ReadChar` and transcoded like a UCS-4 string, so the answers
+are the fast path's, a lone surrogate included, only slower (ADR-0043).
+Never hard-code those offsets. The validation also builds `str` subclass
+instances to prove the non-compact `data` pointer. The cell is a
+`PyOnceLock`, so a thread waiting on it is detached and cannot deadlock
+a free-threaded stop-the-world collection; detection runs at import, so
+a finalizer that calls rurex cannot re-enter it during a first call
+(ADR-0032, decisions 6 and 7).
 
 ## Text transcoding
 
@@ -306,13 +307,10 @@ UTF-8, so a `str` haystack must be viewed as UTF-8, in three ways
    surrogate is about to be mapped, so a haystack without a surrogate
    pays nothing for the check (ADR-0033).
 
-Four paths make CPython fill that cache: the reuse fill described
+Three paths make CPython fill that cache: the reuse fill described
 next; the first read of a `str` subclass instance through its end (see
-below); the legacy `Scanner.scan`, which takes the haystack through
-`extract::<&str>` (`PyUnicode_AsUTF8`); and the `to_cow` fallback
-(`PyUnicode_AsUTF8AndSize`) that every operation takes when layout
-detection fails and for one object whose layout cannot be validated, such
-as a legacy string that was never readied. No other path fills it. The
+below); and the legacy `Scanner.scan`, which takes the haystack through
+`extract::<&str>` (`PyUnicode_AsUTF8`). No other path fills it. The
 per-step fetch of `FindIter` and of `SreScanner` calls `extract::<&str>`
 only when the creation view was already a borrow, so it finds a filled
 cache or ASCII data, and `Match.endpos` is a stored field. One
@@ -356,8 +354,11 @@ transcode. An exact `str` is filled only by the reuse fill. Both fills
 hold the GIL, so they do not get ADR-0014's GIL release. The legacy
 `Scanner.scan` takes CPython's `str` extraction before the layout.
 Otherwise only an object whose layout cannot be validated, or a
-pre-3.12 legacy string that was never readied, takes
-`PyUnicode_AsUTF8AndSize` without trying the layout first.
+pre-3.12 legacy string that was never readied, is read without the
+layout: `utf8_by_code_point` reads the call's window through
+`PyUnicode_ReadChar` and transcodes it as UCS-4 units, so it maps lone
+surrogates and applies the stand-in collision rule like the layout path.
+It fills no cache and applies no prefilter (ADR-0043).
 
 The prefilter is derived from `regex-syntax`'s prefix-literal
 extractor on the first cold transcode, not at compile time, and cached

@@ -5,7 +5,8 @@ Status: accepted (layout detection revised by ADR-0032: it runs at
 import, not at first use, and validation adds the non-compact proof for
 `str` subclass instances; a cold non-ASCII `str` is transcoded for the
 call's `[pos, endpos)` window only, and CPython's cache is filled on a
-repeated whole-string read, by ADR-0034)
+repeated whole-string read, by ADR-0034; when detection fails, a `str`
+is read by code point instead of through `to_cow`, by ADR-0043)
 
 ## Context
 

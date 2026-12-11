@@ -37,7 +37,12 @@ build the cost tests need: it adds the private `rurex._counters()`.
 Without it those tests skip, unless `RUREX_REQUIRE_COUNTERS=1` is set, which
 makes the missing counters a failure. Never benchmark or publish this
 build; the benchmark runners refuse to start on it
-(`benchmarks/measurement.py`).
+(`benchmarks/measurement.py`). The one exception is
+`benchmarks/no_layout_speed.py` (ADR-0043), which times the `str` read
+without the PEP 393 layout: `rurex._layout_off` exists only in this build.
+The counters add a constant per call, not per character, so the ratios it
+prints on 1M-character strings hold. It takes the core lock with no cores
+named, because it does not pin.
 
 `make build` is deliberately a release build. A debug extension left
 installed silently makes every benchmark several times slower; use

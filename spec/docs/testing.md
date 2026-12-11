@@ -45,6 +45,17 @@ the tests skip on a plain build; with `RUREX_REQUIRE_COUNTERS=1` the
 skip becomes a failure. CI and `make test-all` set it. Do not add
 `perf_counter` ratios to `tests/`; time belongs in `benchmarks/`.
 
+The same build carries `rurex._layout_off(bool)`, which makes the PEP 393
+layout detection answer "failed" (ADR-0043), so the path a `str` takes
+without it is tested on an interpreter where detection succeeds. The
+`layout_off` fixture in `tests/conftest.py` sets and clears it, and the
+skip and `RUREX_REQUIRE_COUNTERS` rules above apply to it.
+`tests/test_no_layout.py` runs the differential surrogate and `str`
+subclass tests again under it.
+`tests/test_legacy_str.py` covers the one such path that needs no hook, a
+legacy `str` that was never readied (`Stored::Unknown`); it exists only on
+CPython 3.10 and 3.11, so the test skips elsewhere.
+
 ## Final checks (per session, before committing)
 
 1. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`

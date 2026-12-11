@@ -3163,10 +3163,10 @@ pub struct FindIter {
     bytes_seen: usize,
     /// The view `utf8_of_filtered` transcoded at creation, kept for the
     /// iterator's lifetime: a cold string's window (`bytes_seen`, `scan`
-    /// and `end_b` are byte offsets into it), or the whole text when the
-    /// layout was not validated. Borrowed haystacks (ASCII, a warm cache,
-    /// or one `fill_on_reuse` filled) leave this empty and are re-borrowed
-    /// per step.
+    /// and `end_b` are byte offsets into it), or the window of the
+    /// code-point read when the layout was not validated. Borrowed
+    /// haystacks (ASCII, a warm cache, or one `fill_on_reuse` filled)
+    /// leave this empty and are re-borrowed per step.
     utf8: Option<crate::utf8::Utf8Scratch>,
     names: Option<Arc<Vec<Option<String>>>>,
     bytes_mode: bool,

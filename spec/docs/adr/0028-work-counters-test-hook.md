@@ -1,7 +1,8 @@
 # Work counters behind a Cargo feature replace wall-clock cost tests
 
 Date: 2026-12-06
-Status: accepted (revised 2026-12-07: added the `copied` counter; revised 2026-12-07: `copied` also counts haystack snapshots, and the `caches` and `detached` counters were added; revised 2026-12-08: added the `scanned` counter)
+Status: accepted (revised 2026-12-07: added the `copied` counter; revised 2026-12-07: `copied` also counts haystack snapshots, and the `caches` and `detached` counters were added; revised 2026-12-08: added the `scanned` counter; revised 2026-12-10: the
+feature also carries the `_layout_off` test hook, by ADR-0043)
 
 ## Context
 

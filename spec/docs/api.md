@@ -487,14 +487,14 @@ the Rust extension and never leaks (the rure-python lesson).
   600K-character haystack; ADR-0032); a call with an earlier `endpos`
   skips the pass and reads its window only. The fill holds the GIL, so
   a large subclass instance does not release it during the encode, as a
-  windowed transcode does (ADR-0014). The import-time layout
-  detection must validate for this. If detection fails, every `str`
-  falls back to CPython's encoder, and a lone surrogate raises
-  `UnicodeEncodeError`. `sub`/`subn` restore only text taken from the
-  haystack (the gaps and group copies); a `str` `repl` or callable
-  result is used as given, lone surrogates and stand-in-block characters
-  included. Adjacent lone surrogates in a result stay two code points,
-  as in `re` (see
+  windowed transcode does (ADR-0014). The answers do not depend on
+  the import-time layout detection: if it fails, rurex reads each `str`
+  (a subclass instance included) one code point at a time, which is
+  slower and gives the same answers (ADR-0043). `sub`/`subn` restore
+  only text taken from the haystack (the gaps and group copies); a `str`
+  `repl` or callable result is used as given, lone surrogates and
+  stand-in-block characters included. Adjacent lone surrogates in a
+  result stay two code points, as in `re` (see
   [adr/0023-surrogate-pass-utf8-results.md](adr/0023-surrogate-pass-utf8-results.md)).
 - **A `str` read through its end twice in a row keeps a UTF-8 copy.** A
   non-ASCII `str` is matched as UTF-8. The first call reads only the

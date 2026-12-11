@@ -402,6 +402,8 @@ fn rurex(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(subn, m)?)?;
     #[cfg(feature = "counters")]
     m.add_function(wrap_pyfunction!(counters::counters, m)?)?;
+    #[cfg(feature = "counters")]
+    m.add_function(wrap_pyfunction!(utf8::test_hook::layout_off, m)?)?;
     m.add_class::<Regex>()?;
     m.add_class::<Scanner>()?;
     m.add_class::<RegexSet>()?;

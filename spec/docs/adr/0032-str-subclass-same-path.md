@@ -5,7 +5,10 @@ Status: accepted (the cold-cache cost under Consequences changed by
 ADR-0034: a window-bounded transcode. Decision 8 changed too: a subclass
 instance is filled, and probed for a surrogate, only on a read through
 the end; an exact `str` is filled on its second read through the end; an
-iterator step no longer fills. See ADR-0034 decisions 5 and 9.)
+iterator step no longer fills. See ADR-0034 decisions 5 and 9. Decisions
+2 and 3 and the consequence that a failed validation sends every `str`
+to CPython's encoder were revised by ADR-0043: such a `str` is read by
+code point.)
 
 ## Context
 

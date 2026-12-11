@@ -67,10 +67,11 @@
 //! filled through `PyUnicode_AsUTF8AndSize` (ADR-0032).
 //!
 //! If detection or validation fails, `layout` yields `None` and every
-//! str haystack takes `to_cow` — CPython's encoder, exactly the
-//! pre-optimization behaviour. The fast path is never entered on an
-//! unverified layout, so a future CPython change degrades to "slow",
-//! never to "wrong".
+//! str haystack is read one code point at a time through the C API
+//! (`utf8_by_code_point`, ADR-0043) and transcoded like a UCS-4 string,
+//! so a lone surrogate maps exactly as on the fast path. The fast path is
+//! never entered on an unverified layout, so a future CPython change
+//! degrades to "slow", never to "wrong".
 //!
 //! state bits: `kind:3` << 2 (1/2/4 = UCS-1/2/4), `compact:1` << 5,
 //! `ascii:1` << 6. The `utf8` field is written once (cache fill) and
@@ -373,6 +374,10 @@ fn validate_non_compact(py: Python<'_>, l: &Layout) -> bool {
 
 /// The validated layout for this process, or `None` (fast paths off).
 pub(crate) fn layout(py: Python<'_>) -> Option<&'static Layout> {
+    #[cfg(feature = "counters")]
+    if test_hook::LAYOUT_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
     // `detect` builds a class, which allocates GC-tracked objects. On a
     // free-threaded build that can trigger a stop-the-world collection,
     // which waits for every attached thread, so a thread blocked in a
@@ -380,6 +385,26 @@ pub(crate) fn layout(py: Python<'_>) -> Option<&'static Layout> {
     // detaches while it waits.
     static LAYOUT: PyOnceLock<Option<Layout>> = PyOnceLock::new();
     LAYOUT.get_or_init(py, || detect(py)).as_ref()
+}
+
+/// The test hook that makes `layout` answer `None`, so the paths that
+/// run without the PEP 393 layout can be tested on an interpreter where
+/// detection succeeds (ADR-0043). Compiled in only with the `counters`
+/// feature (ADR-0028); a release build has neither the flag nor the check.
+#[cfg(feature = "counters")]
+pub(crate) mod test_hook {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use pyo3::prelude::*;
+
+    pub(super) static LAYOUT_OFF: AtomicBool = AtomicBool::new(false);
+
+    /// Turn the layout off (`True`) or back on (`False`) for the process.
+    #[pyfunction]
+    #[pyo3(name = "_layout_off")]
+    pub(crate) fn layout_off(off: bool) {
+        LAYOUT_OFF.store(off, Ordering::Relaxed);
+    }
 }
 
 /// A reusable output buffer. The transcoder writes into it and the
@@ -785,10 +810,10 @@ pub(crate) fn is_ascii_obj(obj: &Bound<'_, PyAny>) -> bool {
 
 /// Three-way borrow: ASCII/cache zero-copy, cold non-ASCII transcoded
 /// in Rust. When the object layout could not be validated (or the
-/// object is a legacy string that was never readied) this falls back to
-/// CPython's encoder via `to_cow`. The call sites pass a window and a
-/// prefilter through `utf8_of_filtered`; this is the plain form the unit
-/// tests use.
+/// object is a legacy string that was never readied) this reads the
+/// code points through the C API (`utf8_by_code_point`). The call sites
+/// pass a window and a prefilter through `utf8_of_filtered`; this is the
+/// plain form the unit tests use.
 #[cfg(test)]
 fn utf8_of<'py>(bound: &Bound<'py, PyString>, stand_in: bool) -> PyResult<Utf8Buf<'py>> {
     utf8_of_filtered(bound, None, stand_in, None)
@@ -897,10 +922,55 @@ pub(crate) fn utf8_of_filtered<'py>(
             Stored::Unknown => {}
         }
     }
-    let cow = bound.to_cow()?;
-    let mut scratch = Utf8Scratch::take(cow.len());
-    scratch.buf.extend_from_slice(cow.as_bytes());
-    scratch.len = cow.len();
+    utf8_by_code_point(bound, stand_in, window)
+}
+
+/// Read the window's code points through the C API and transcode them
+/// like a UCS-4 string (ADR-0043): the path for a `str` whose storage the
+/// validated layout cannot describe, because detection failed or the
+/// string is an unready pre-3.12 legacy object.
+///
+/// `PyUnicode_ReadChar` is in the limited API, reads any `str` without
+/// calling an overridden method, and answers one code point per index
+/// whatever the storage, so the transcode that follows gives the output
+/// and the first error of the layout path, a lone surrogate mapped or
+/// rejected alike. It costs one call per character and a four-byte copy,
+/// and neither the prefilter nor the UTF-8 cache applies. The GIL rule is
+/// `transcode_maybe_detached`'s.
+fn utf8_by_code_point<'py>(
+    bound: &Bound<'py, PyString>,
+    stand_in: bool,
+    window: Option<Window>,
+) -> PyResult<Utf8Buf<'py>> {
+    // SAFETY: `bound` is a held `str`. `PyUnicode_GetLength` readies a
+    // legacy string, which can fail (MemoryError, or ValueError for a
+    // wchar above U+10FFFF); it then returns -1 with the error set.
+    let len = unsafe { ffi::PyUnicode_GetLength(bound.as_ptr()) };
+    if len < 0 {
+        return Err(PyErr::fetch(bound.py()));
+    }
+    let len = len as usize;
+    let (lo, hi) = window.map_or((0, len), |w| w.units(len));
+    let code_points = (lo..hi)
+        .map(|i| {
+            // SAFETY: `i < len`, and the string is ready after
+            // `PyUnicode_GetLength` succeeded, so the read cannot fail.
+            // The check only honours the C contract: `(Py_UCS4)-1` with
+            // an error set, and no code point is `u32::MAX`.
+            match unsafe { ffi::PyUnicode_ReadChar(bound.as_ptr(), i as ffi::Py_ssize_t) } {
+                u32::MAX => Err(PyErr::fetch(bound.py())),
+                code_point => Ok(code_point),
+            }
+        })
+        .collect::<PyResult<Vec<u32>>>()?;
+    let mut scratch = transcode_maybe_detached(
+        bound.py(),
+        Kind::Ucs4,
+        code_points.len(),
+        code_points.as_ptr() as *const u8,
+        stand_in,
+    )?;
+    scratch.base = lo;
     Ok(Utf8Buf::Owned(scratch))
 }
 
@@ -1183,10 +1253,12 @@ const TRANSCODE_DETACH_MIN_BYTES: usize = 32 * 1024;
 /// Transcode, releasing the GIL first when the source is large enough
 /// to pay for the handoff.
 ///
-/// The caller passes the pointer from `inspect` under the validated
-/// layout; `utf8_of_filtered` holds the `Bound` string across the
-/// detach, and `str` is immutable, so the UCS buffer cannot move or be
-/// freed while another Python thread runs.
+/// The pointer has one of two sources. Under the validated layout it is
+/// the UCS buffer from `inspect`: `utf8_of_filtered` holds the `Bound`
+/// string across the detach, and `str` is immutable, so the buffer cannot
+/// move or be freed while another Python thread runs. From
+/// `utf8_by_code_point` it is that function's own `code_points` vector,
+/// which the caller's frame owns for the whole call.
 fn transcode_maybe_detached(
     py: Python<'_>,
     kind: Kind,
@@ -1570,6 +1642,63 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// The code-point path (ADR-0043) answers like the layout path: the
+    /// same text, the same `mapped` and `base`, and the same verdict, for
+    /// lone surrogates, stand-in block characters, windows and both
+    /// settings of `stand_in`.
+    #[test]
+    fn the_code_point_path_matches_the_layout_path() {
+        let mut state = 0x00C0_DE23_u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize
+        };
+        let alphabet: &[u32] = &[
+            0x61, 0x20, 0xE9, 0x645, 0x65E5, 0x1F389, // widths 1 to 4
+            0xD800, 0xDFFF, 0xDC80, // lone surrogates
+            0xF0000, 0xF07FF, 0xF0800, // the stand-in block and its edges
+        ];
+        Python::attach(|py| {
+            // Kept alive so no string is allocated at a freed one's address,
+            // which would make `fill_on_reuse` borrow instead of transcode.
+            let mut held = Vec::new();
+            for _ in 0..4000 {
+                let len = next() % 40;
+                let mut cps: Vec<u32> = (0..len)
+                    .map(|_| alphabet[next() % alphabet.len()])
+                    .collect();
+                // Two non-ASCII characters keep the layout path off its
+                // ASCII borrow and off the shared one-character strings
+                // (their UTF-8 is usually cached), which have no window.
+                cps.extend([0xE9, 0xE9]);
+                let window = (next() % 3 != 0).then(|| Window {
+                    pos: next() % (len + 3),
+                    endpos: (next() % 2 == 0).then(|| next() % (len + 3)),
+                });
+                let stand_in = next() % 4 != 0;
+                let obj = py_str_from_cps(py, &cps);
+                let via_layout = utf8_of_filtered(&obj, None, stand_in, window);
+                let via_code_points = utf8_by_code_point(&obj, stand_in, window);
+                let what = format!("cps {cps:?} stand_in {stand_in}");
+                match (via_layout, via_code_points) {
+                    (Ok(Utf8Buf::Owned(a)), Ok(Utf8Buf::Owned(b))) => {
+                        assert_eq!(a.as_str(), b.as_str(), "{what}");
+                        assert_eq!((a.mapped(), a.base()), (b.mapped(), b.base()), "{what}");
+                    }
+                    (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string(), "{what}"),
+                    (a, b) => panic!(
+                        "{what}: layout ok={} code points ok={}",
+                        a.is_ok(),
+                        b.is_ok()
+                    ),
+                }
+                held.push(obj);
+            }
+        });
     }
 
     /// Every kernel-chunk boundary shape (the 8-unit SIMD loop and

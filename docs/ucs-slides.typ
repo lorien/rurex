@@ -207,7 +207,7 @@
       #v(10pt)
       #line(length: 100%, stroke: 0.8pt + hair)
       #v(9pt)
-      #text(size: 13.5pt, weight: "bold", fill: accent)[Detect once per process, validate against CPython's own behaviour. If it fails, every `str` takes `to_cow`.]
+      #text(size: 13.5pt, weight: "bold", fill: accent)[Detect once per process, validate against CPython's own behaviour. If it fails, every `str` is read one code point at a time through `PyUnicode_ReadChar`.]
     ]
   ])
   #v(16pt)
@@ -232,9 +232,11 @@
     table.hline(stroke: 0.8pt + hair),
     text(weight: "bold", "Transcode"), text(fill: muted)[cold, required byte present], text[1.4 – 3.8 GB/s],
     table.hline(stroke: 0.8pt + hair),
-    text(weight: "bold", raw("to_cow")), text(fill: muted)[layout unvalidated], text[0.45 GB/s],
+    text(weight: "bold", raw("ReadChar")), text(fill: muted)[layout unvalidated], text[0.6 – 1.0 GB/s],
     table.hline(stroke: 0.9pt + hair),
   )
-  #v(24pt)
+  #v(14pt)
+  #dim[The `ReadChar` row is 1M-character uniform strings (`benchmarks/no_layout_speed.py`), not the Telegram corpus.]
+  #v(10pt)
   #kill[The optimisation is not faster encoding. It is arranging, four times over, that no encoding happens.]
 ]

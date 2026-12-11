@@ -193,6 +193,10 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   `split` takes one cache bundle for its whole loop like `sub`: -9.2%
   wall on a single 256 KB split, while the telegram `--op split` row has
   about one piece per call and cannot show a per-piece cost.
+- [adr/0043-str-without-layout-reads-code-points.md](adr/0043-str-without-layout-reads-code-points.md) —
+  when the PEP 393 layout is not validated, a `str` is read one code
+  point at a time and transcoded like UCS-4, so lone surrogates keep `re`
+  parity; a counting-build hook turns the layout off for tests.
 
 Workflow files (report/ADR lifecycle, session workflow) live in
 `spec/skills/`.

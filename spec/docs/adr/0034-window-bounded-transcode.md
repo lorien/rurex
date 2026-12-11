@@ -2,7 +2,8 @@
 
 Date: 2026-11-27
 Status: accepted (the warm `pos` walk that kept the lexer loop quadratic,
-under Consequences, was replaced by ADR-0035)
+under Consequences, was replaced by ADR-0035; decision 9's "whole text
+when the layout was not validated" became the window, by ADR-0043)
 
 ## Context
 
