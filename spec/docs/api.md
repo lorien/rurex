@@ -286,8 +286,8 @@ quantifier in any pattern is `multiple repeat`, as in `compile`.
 
 Attributes: `re` (the Pattern), `string` (the original scanned text —
 the Python object, not a re-encoded copy), `pos`, `endpos`,
-`lastindex`, `lastgroup`, `regs` (legacy span table: `(start, end)`
-per group, `(-1, -1)` for non-participating).
+`lastindex`, `lastgroup`, `regs` (legacy span table: a tuple of
+`(start, end)` per group, `(-1, -1)` for non-participating).
 
 Methods and accessors:
 

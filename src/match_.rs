@@ -310,11 +310,13 @@ impl Match {
     /// 0 first; `(-1, -1)` for groups that did not participate. Kept
     /// for `re` compatibility (`SRE_Match.regs`).
     #[getter]
-    fn regs(&self) -> Vec<(isize, isize)> {
-        self.spans_py
-            .iter()
-            .map(|sp| sp.map_or((-1, -1), |(s, e)| (s as isize, e as isize)))
-            .collect()
+    fn regs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(
+            py,
+            self.spans_py
+                .iter()
+                .map(|sp| sp.map_or((-1, -1), |(s, e)| (s as isize, e as isize))),
+        )
     }
 
     /// Return one or more subgroups of the match.

@@ -149,6 +149,18 @@ def test_match_unmatched_groups():
     assert m.start(2) == m.end(2) == -1
 
 
+def test_regs_is_a_tuple_of_pairs_like_re():
+    # re.Match.regs is a tuple of (start, end) pairs, group 0 first,
+    # (-1, -1) for a group that did not participate; it is hashable and
+    # compares equal to re's.
+    m = rurex.compile(r"(a)(b)?").search("a")
+    assert m.regs == ((0, 1), (0, 1), (-1, -1))
+    assert m.regs == stdre.compile(r"(a)(b)?").search("a").regs
+    assert isinstance(m.regs, tuple)
+    assert all(isinstance(pair, tuple) for pair in m.regs)
+    assert hash(m.regs) == hash(((0, 1), (0, 1), (-1, -1)))
+
+
 def test_match_lastindex_lastgroup():
     assert rurex.compile(r"(a)((b)?c)").prefixmatch("abc").lastindex == 2
     assert rurex.compile(r"(?:(a)|(b))").prefixmatch("b").lastindex == 2
