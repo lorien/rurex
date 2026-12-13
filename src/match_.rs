@@ -463,19 +463,31 @@ impl Match {
         py: Python<'py>,
         template: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let template_bytes: &[u8] = if self.bytes_mode {
-            template
-                .cast::<PyBytes>()
-                .map_err(|_| PyTypeError::new_err("cannot use a str template on a bytes match"))?
-                .as_bytes()
+        let template_bytes: std::borrow::Cow<'_, [u8]> = if self.bytes_mode {
+            if let Ok(b) = template.cast::<PyBytes>() {
+                std::borrow::Cow::Borrowed(b.as_bytes())
+            } else if template.cast::<PyString>().is_ok() {
+                return Err(PyTypeError::new_err(
+                    "cannot use a str template on a bytes match",
+                ));
+            } else {
+                // A bytes-like template (bytearray, memoryview, ...) is
+                // accepted, as `re` and `sub` do, by copying its buffer.
+                std::borrow::Cow::Owned(crate::regex::bytes_like(py, template)?.as_bytes().to_vec())
+            }
         } else {
-            template
-                .cast::<PyString>()
-                .map_err(|_| PyTypeError::new_err("cannot use a bytes template on a str match"))?
-                .to_str()
-                .map_err(|_| PyTypeError::new_err("invalid template"))?
-                .as_bytes()
+            std::borrow::Cow::Borrowed(
+                template
+                    .cast::<PyString>()
+                    .map_err(|_| {
+                        PyTypeError::new_err("cannot use a bytes template on a str match")
+                    })?
+                    .to_str()
+                    .map_err(|_| PyTypeError::new_err("invalid template"))?
+                    .as_bytes(),
+            )
         };
+        let template_bytes = template_bytes.as_ref();
         let parsed = self
             .re
             .get()

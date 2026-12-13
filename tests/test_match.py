@@ -443,6 +443,11 @@ def test_match_bytes_repr_and_expand():
     assert m.expand(rb"\2\1") == b"ba"
     with pytest.raises(TypeError):
         m.expand(r"\1")
+    # A bytes-like template is read through its buffer, as `re` and
+    # `sub` do.
+    ref = stdre.compile(rb"(a)(b)").search(b"ab")
+    for template in (bytearray(rb"<\2\1>"), memoryview(rb"<\2\1>")):
+        assert m.expand(template) == ref.expand(template)
 
 
 def test_match_not_picklable_like_re():
