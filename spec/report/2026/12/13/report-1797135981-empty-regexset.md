@@ -12,11 +12,11 @@
 
 ### Docs checked
 
-- `spec/docs/api.md` "RegexSet objects" — searched with
-  `rg -n "RegexSet" spec/docs/api.md`: it documents the constructor and
-  methods but makes no claim about an empty set reading its haystack, so
-  nothing was stale; the change only removes an error for a set that
-  cannot match.
+- `spec/docs/api.md:271` ("An empty pattern list is allowed and never
+  matches") and `:277` ("Text arguments follow the same mode-mismatch
+  `TypeError`s as `Pattern`") — both hold: the empty set answers before
+  the haystack is read, but after `extract_hay` validates it. Searched
+  with `rg -n "empty" spec/docs/api.md`; no claim needed an edit.
 - `make docs-check` passes.
 
 ### Future-task notes
