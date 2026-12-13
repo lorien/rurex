@@ -85,6 +85,18 @@ def test_scanner_lexicon_is_any_sequence():
     assert rurex.Scanner(sub).scan("a") == re.Scanner(sub).scan("a")
 
 
+def test_scanner_lexicon_entries_unpack_like_re():
+    # re does `phrase, action = item`, so a list pair is a pair too,
+    # and a wrong-length entry raises the unpack ValueError.
+    lex = [["a", "A"], ["b", "B"]]
+    assert rurex.Scanner(lex).scan("ab") == re.Scanner(lex).scan("ab")
+    for bad in ([("a",)], [("a", None, "x")]):
+        with pytest.raises(ValueError):
+            rurex.Scanner(bad)
+        with pytest.raises(ValueError):
+            re.Scanner(bad)
+
+
 def test_scanner_empty_lexicon_is_accepted_where_re_raises():
     # api.md, "Scanner objects": an empty lexicon is a valid empty
     # sequence of (pattern, action) pairs here; CPython builds a

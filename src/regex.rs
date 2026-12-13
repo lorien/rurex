@@ -3539,13 +3539,35 @@ impl Scanner {
         let mut entry_starts: Vec<usize> = Vec::with_capacity(entries.len());
         let mut start = 1;
         for entry in entries {
-            let pair = entry.extract::<(&str, Bound<'py, PyAny>)>().map_err(|_| {
-                PyTypeError::new_err("lexicon must be a sequence of (pattern, action) pairs")
-            })?;
+            // `re` does `phrase, action = item`, so any 2-item iterable
+            // is a pair, not only a tuple.
+            let pair_err =
+                || PyTypeError::new_err("lexicon must be a sequence of (pattern, action) pairs");
+            let items = entry
+                .try_iter()
+                .map_err(|_| pair_err())?
+                .collect::<PyResult<Vec<_>>>()
+                .map_err(|_| pair_err())?;
+            // Wrong arity reads like CPython's unpack error.
+            match items.len() {
+                2 => {}
+                0 | 1 => {
+                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                        "not enough values to unpack (expected 2, got {})",
+                        items.len()
+                    )));
+                }
+                _ => {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "too many values to unpack (expected 2)",
+                    ));
+                }
+            }
+            let phrase = items[0].extract::<String>().map_err(|_| pair_err())?;
             entry_starts.push(start);
-            start += pair.0.chars().count() + 3;
-            phrases.push(format!("({})", pair.0));
-            actions.push(pair.1.clone().unbind());
+            start += phrase.chars().count() + 3;
+            phrases.push(format!("({})", phrase));
+            actions.push(items[1].clone().unbind());
             lexicon_items.push(entry.clone().unbind());
         }
         let combined = phrases.join("|");
