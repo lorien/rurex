@@ -347,6 +347,18 @@ def test_sub_callable():
         rx.sub(lambda m: 5, "a1")
 
 
+def test_sub_callable_returning_none_drops_the_piece_like_re():
+    # re joins the returned pieces, so None contributes nothing.
+    for pattern, repl, text in [
+        (r"(a)", lambda m: None, "a"),
+        (r"a", lambda m: "X" if m.start() == 0 else None, "aa"),
+        (rb"(a)", lambda m: None, b"a"),
+        (rb"a", lambda m: b"Y" if m.start() else None, b"aa"),
+    ]:
+        assert rurex.sub(pattern, repl, text) == stdre.sub(pattern, repl, text)
+        assert rurex.subn(pattern, repl, text) == stdre.subn(pattern, repl, text)
+
+
 def test_sub_template_errors_match_re():
     with pytest.raises(rurex.error, match=r"bad escape \\q at position 0"):
         rurex.compile("x").sub(r"\q", "abc")  # eager, even with no match

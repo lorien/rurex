@@ -2944,13 +2944,17 @@ pub(crate) fn substitute(
                                 false,
                             );
                             let result = func.bind(py).call1((m,))?;
-                            let piece = result.cast::<PyString>().map_err(|_| {
-                                PyTypeError::new_err(format!(
-                                    "expected str instance, {} found",
-                                    result.get_type()
-                                ))
-                            })?;
-                            out.extend_from_slice(&str_surrogatepass(piece)?);
+                            // `re` joins the pieces, so a `None` return
+                            // contributes nothing.
+                            if !result.is_none() {
+                                let piece = result.cast::<PyString>().map_err(|_| {
+                                    PyTypeError::new_err(format!(
+                                        "expected str instance, {} found",
+                                        result.get_type()
+                                    ))
+                                })?;
+                                out.extend_from_slice(&str_surrogatepass(piece)?);
+                            }
                             if !ascii {
                                 chars_prev += count_chars(&s[prev..se]);
                             }
@@ -3039,20 +3043,24 @@ pub(crate) fn substitute(
                                 true,
                             );
                             let result = func.bind(py).call1((m,))?;
-                            // A bytes-like return (bytearray, ...) is
-                            // accepted and copied, like `re`; a `bytes`
-                            // subclass is copied through its export.
-                            let piece_bound =
-                                result.cast_exact::<PyBytes>().cloned().or_else(|_| {
-                                    bytes_like(py, &result).map_err(|_| {
-                                        PyTypeError::new_err(format!(
-                                            "expected bytes instance, {} found",
-                                            result.get_type()
-                                        ))
-                                    })
-                                })?;
-                            let piece: Vec<u8> = piece_bound.as_bytes().to_vec();
-                            out.extend_from_slice(&piece);
+                            // `re` joins the pieces, so a `None` return
+                            // contributes nothing. A bytes-like return
+                            // (bytearray, ...) is accepted and copied,
+                            // like `re`; a `bytes` subclass is copied
+                            // through its export.
+                            if !result.is_none() {
+                                let piece_bound =
+                                    result.cast_exact::<PyBytes>().cloned().or_else(|_| {
+                                        bytes_like(py, &result).map_err(|_| {
+                                            PyTypeError::new_err(format!(
+                                                "expected bytes instance, {} found",
+                                                result.get_type()
+                                            ))
+                                        })
+                                    })?;
+                                let piece: Vec<u8> = piece_bound.as_bytes().to_vec();
+                                out.extend_from_slice(&piece);
+                            }
                         }
                     }
                     prev = se;
