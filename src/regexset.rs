@@ -212,6 +212,12 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
 impl RegexSet {
     /// True if any pattern in the set matches `text`.
     fn is_match(&self, py: Python<'_>, text: &Bound<'_, PyAny>) -> PyResult<bool> {
+        // An empty set matches nothing, whatever the haystack holds:
+        // answer before reading it (a stand-in collision would otherwise
+        // raise while transcoding for a set with nothing to match).
+        if self.is_empty() {
+            return Ok(false);
+        }
         let mut keep = extract_hay(self.bytes_mode, text)?;
         let detach = keep.detachable();
         match keep.hay(self.stand_in)? {
@@ -232,6 +238,9 @@ impl RegexSet {
         py: Python<'py>,
         text: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyList>> {
+        if self.is_empty() {
+            return Ok(PyList::empty(py));
+        }
         let mut keep = extract_hay(self.bytes_mode, text)?;
         let detach = keep.detachable();
         let flags_vec: Vec<bool> = match keep.hay(self.stand_in)? {
@@ -251,6 +260,16 @@ impl RegexSet {
             },
         };
         PyList::new(py, flags_vec)
+    }
+}
+
+impl RegexSet {
+    /// True when the set holds no pattern: it can never match.
+    fn is_empty(&self) -> bool {
+        match &self.inner {
+            SetInner::Text(set) => set.len() == 0,
+            SetInner::Bytes(set) => set.len() == 0,
+        }
     }
 }
 
