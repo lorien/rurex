@@ -31,8 +31,8 @@ Out of scope (the underlying engine does not support them and never will):
 
 - Backreferences (`\1`) and lookaround (`(?=...)`, `(?!...)`).
 - Recursion or arbitrary code execution in patterns.
-- Being a drop-in replacement for `re` (module-level caching, `re.Scanner`,
-  locale-dependent matching, etc. are not provided).
+- Being a drop-in replacement for `re`: locale-dependent matching is
+  not provided, and `api.md` lists the semantic differences from `re`.
 
 ## Repository layout
 

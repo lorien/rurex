@@ -62,11 +62,13 @@
 
 ### Spec/ADR amendments
 
-- [open] Issue #75: `spec/docs/overview.md:34` — the "Out of scope" list
+- [acted] Issue #75: `spec/docs/overview.md:34` — the "Out of scope" list
   still says module-level caching and `re.Scanner` "are not provided",
   though ADR-0006 added the module functions and ADR-0009 the scanner.
   The list needs a rewrite naming only what is genuinely out of scope
   (backreferences, lookaround, recursion, locale-dependent matching).
+  Resolved: the bullet now names locale-dependent matching and points at
+  `api.md`'s "Semantic differences from `re`" list.
 - [open] `spec/docs/index.md:47` — the ADR-0009 summary claims
   "`rurex.Scanner` mirrors `re.Scanner`"; it should name the empty
   lexicon and the lexicon-shape differences, or point at api.md's
