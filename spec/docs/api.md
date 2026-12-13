@@ -361,6 +361,10 @@ the Rust extension and never leaks (the rure-python lesson).
 
 - No backreferences and no lookaround: patterns using them fail to
   compile with `rurex.error`.
+- Group names must be ASCII identifiers: the engine's capture names are
+  ASCII, so a non-ASCII name that `re` accepts (`(?P<á>a)`) is rejected
+  with `bad character in group name ...`. A name `re` rejects (such as
+  `(?P<a²>a)`) is rejected with `re`'s message.
 - Conditional groups `(?(ref)yes|no)` are not supported either, so a
   valid one fails to compile. An *invalid* one is rejected before the
   engine ever sees it, with CPython's own message and position —

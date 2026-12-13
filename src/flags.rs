@@ -5,6 +5,9 @@
 //! (ADR-0004, revised 2026-10-15). Bits the engine cannot honor are
 //! rejected loudly, mirroring CPython's `re._parser.fix_flags` messages.
 
+use pyo3::prelude::*;
+use pyo3::types::PyString;
+
 /// Case-insensitive matching (`re.IGNORECASE`).
 pub const IGNORECASE: u32 = 2;
 /// `^`/`$` match at line boundaries (`re.MULTILINE`).
@@ -976,14 +979,13 @@ fn skip_opener_tail(b: &[u8], at: usize) -> usize {
 /// name is displayed as its bytes, escaped like `ascii()`: printable
 /// ASCII as is, `\t`/`\n`/`\r` named, everything else as `\xNN`
 /// (CPython decodes the bytes as latin-1 and reprs them). For a str
-/// pattern the name is quoted, escaping only the quote character.
-fn name_display(name: &str, bytes_mode: bool) -> String {
+/// pattern it is CPython's `repr` of the name.
+fn name_display(py: Python<'_>, name: &str, bytes_mode: bool) -> String {
     if !bytes_mode {
-        return if name.contains('\'') && !name.contains('"') {
-            format!("\"{name}\"")
-        } else {
-            format!("'{}'", name.replace('\'', "\\'"))
-        };
+        return PyString::new(py, name)
+            .repr()
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| format!("'{name}'"));
     }
     let mut body = String::with_capacity(name.len());
     for &b in name.as_bytes() {
@@ -1004,6 +1006,14 @@ fn name_display(name: &str, bytes_mode: bool) -> String {
     }
 }
 
+/// `name.isidentifier()` as the running interpreter defines it.
+fn is_identifier(py: Python<'_>, name: &str) -> bool {
+    PyString::new(py, name)
+        .call_method0("isidentifier")
+        .and_then(|v| v.is_truthy())
+        .unwrap_or(false)
+}
+
 /// Validate `(?P<name>` group names the way CPython does: the engine
 /// accepts names the `re` parser rejects (e.g. `(?P<a.>)`). Returns
 /// the CPython message and byte offset of the first bad name.
@@ -1011,7 +1021,11 @@ fn name_display(name: &str, bytes_mode: bool) -> String {
 /// A bytes pattern's name is a bytes identifier, so it is ASCII-only
 /// (`bytes.isidentifier`); a non-ASCII one is reported with its bytes
 /// escaped (`'\xc3\xa9'`), as CPython does.
-pub fn group_name_check(pattern: &str, bytes_mode: bool) -> Option<(String, usize)> {
+pub fn group_name_check(
+    py: Python<'_>,
+    pattern: &str,
+    bytes_mode: bool,
+) -> Option<(String, usize)> {
     let bytes = pattern.as_bytes();
     // Snap forward to a char boundary (escapes may skip into a
     // multi-byte character).
@@ -1057,16 +1071,15 @@ pub fn group_name_check(pattern: &str, bytes_mode: bool) -> Option<(String, usiz
                             .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
                         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                 } else {
-                    name.chars()
-                        .next()
-                        .is_some_and(|c| c.is_alphabetic() || c == '_')
-                        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                    // Exactly `str.isidentifier()`, from the running
+                    // interpreter (XID_Start/XID_Continue), as `re` uses.
+                    is_identifier(py, name)
                 };
             if !valid && !name.is_empty() {
                 return Some((
                     format!(
                         "bad character in group name {}",
-                        name_display(name, bytes_mode)
+                        name_display(py, name, bytes_mode)
                     ),
                     name_start,
                 ));

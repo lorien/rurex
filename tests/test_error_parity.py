@@ -173,3 +173,21 @@ def test_bytes_group_names_are_ascii_identifiers_like_re():
             assert str(theirs.value) == expected
     # A str pattern still accepts a non-ASCII identifier.
     assert rurex.compile("(?P<é>a)").match("a").group("é") == "a"
+
+
+def test_group_names_follow_isidentifier_like_re():
+    # The name rule is exactly str.isidentifier(), so names re rejects are
+    # rejected here with its message...
+    for name in ("a\u00b2", "a\u00bd", "\u0345a", "1a", "a b", "a\tb"):
+        pat = f"(?P<{name}>x)"
+        with pytest.raises(rurex.error) as ours:
+            rurex.compile(pat)
+        with pytest.raises(stdre.error) as theirs:
+            stdre.compile(pat)
+        assert str(ours.value) == str(theirs.value)
+    # ...but the engine's capture names are ASCII, so a name re accepts
+    # because it is a Unicode identifier still cannot compile (api.md,
+    # "Semantic differences from re").
+    for name in ("a\u0301", "a\u200c", "\u65e5\u200c\u200d"):
+        with pytest.raises(rurex.error, match="bad character in group name"):
+            rurex.compile(f"(?P<{name}>x)")

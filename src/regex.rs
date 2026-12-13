@@ -1235,7 +1235,7 @@ impl Regex {
                         )
                     })
                 })?;
-            if let Some((msg, at)) = flags::group_name_check(&rewritten, bytes_mode) {
+            if let Some((msg, at)) = flags::group_name_check(py, &rewritten, bytes_mode) {
                 let pos = error::byte_offset_to_char(&rewritten, at);
                 let (l, c) = error::line_col_text(&rewritten, pos);
                 return Err(error::make_error(
