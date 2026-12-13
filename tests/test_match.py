@@ -159,8 +159,10 @@ def test_start_end_span_omitted_is_group_0_but_none_is_index_error():
         with pytest.raises(IndexError, match="no such group"):
             getattr(m, meth)(None)
     assert m.start(1) == 0 and m.span(1) == (0, 1)
-    # The keyword form is still accepted; #81 makes it positional-only.
-    assert m.start(group=1) == 0
+    # Positional-only, like re: group= is not a keyword argument.
+    for meth in ("start", "end", "span"):
+        with pytest.raises(TypeError):
+            getattr(m, meth)(group=1)
     # The same getter serves a bytes match.
     mb = rurex.compile(rb"(a)").search(b"a")
     assert mb.start() == 0 and mb.span() == (0, 1)

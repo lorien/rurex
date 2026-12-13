@@ -421,14 +421,14 @@ impl Match {
     }
 
     /// Start offset of a group (-1 if it did not participate).
-    #[pyo3(signature = (group = GroupArg::Omitted), text_signature = "(group=0)")]
+    #[pyo3(signature = (group = GroupArg::Omitted, /), text_signature = "(group=0, /)")]
     fn start(&self, py: Python<'_>, group: GroupArg) -> PyResult<isize> {
         let index = self.group_arg(py, group)?;
         Ok(self.spans_py[index].map_or(-1, |(s, _)| s as isize))
     }
 
     /// End offset of a group (-1 if it did not participate).
-    #[pyo3(signature = (group = GroupArg::Omitted), text_signature = "(group=0)")]
+    #[pyo3(signature = (group = GroupArg::Omitted, /), text_signature = "(group=0, /)")]
     fn end(&self, py: Python<'_>, group: GroupArg) -> PyResult<isize> {
         let index = self.group_arg(py, group)?;
         Ok(self.spans_py[index].map_or(-1, |(_, e)| e as isize))
@@ -436,7 +436,7 @@ impl Match {
 
     /// (start, end) offsets of a group ((-1, -1) if it did not
     /// participate).
-    #[pyo3(signature = (group = GroupArg::Omitted), text_signature = "(group=0)")]
+    #[pyo3(signature = (group = GroupArg::Omitted, /), text_signature = "(group=0, /)")]
     fn span(&self, py: Python<'_>, group: GroupArg) -> PyResult<(isize, isize)> {
         let index = self.group_arg(py, group)?;
         Ok(self.spans_py[index].map_or((-1, -1), |(s, e)| (s as isize, e as isize)))
