@@ -55,13 +55,13 @@ friends can be passed directly:
 
 | Constant          | Value | Effect                                                        |
 |-------------------|-------|---------------------------------------------------------------|
+| `NOFLAG`          | 0     | no flags (the explicit default)                               |
 | `IGNORECASE`/`I`  | 2     | case-insensitive matching                                     |
 | `MULTILINE`/`M`   | 8     | `^`/`$` match at line boundaries                              |
 | `DOTALL`/`S`      | 16    | `.` matches newlines                                          |
 | `UNICODE`/`U`     | 32    | no-op for `str` (Unicode is the default), error for `bytes`   |
 | `VERBOSE`/`X`     | 64    | whitespace and `#` comments ignored in the pattern            |
 | `ASCII`/`A`       | 256   | ASCII-only `\w` `\d` `\s` `\b` and case folding (`str` only)  |
-| `NOFLAG`          | 0     | no flags (the explicit default)                               |
 
 Validation mirrors CPython's `re._parser.fix_flags`, including its
 messages: `UNICODE` with a `bytes` pattern raises `ValueError: cannot

@@ -124,8 +124,9 @@ def test_regexflag_enum():
     assert str(rurex.I) == "rurex.IGNORECASE"
     assert str(rurex.I | rurex.M) == "rurex.IGNORECASE|rurex.MULTILINE"
     assert rurex.RegexFlag.__module__ == "rurex"
-    # NOFLAG is the explicit zero value, like `re.NOFLAG` (3.11+); it is not
-    # part of `RegexFlag`'s iteration, which skips zero-valued members.
+    # NOFLAG is the explicit zero value, like `re.NOFLAG` (3.11+). From
+    # 3.11 `IntFlag` iteration skips zero-valued members; 3.10 yields it
+    # last, so the iteration check below drops zero members.
     assert rurex.NOFLAG == 0
     assert rurex.RegexFlag.NOFLAG is rurex.NOFLAG
     assert str(rurex.NOFLAG) == "rurex.NOFLAG"
@@ -133,7 +134,7 @@ def test_regexflag_enum():
     if hasattr(stdre, "NOFLAG"):
         assert rurex.NOFLAG == stdre.NOFLAG
         assert repr(stdre.NOFLAG) == "re.NOFLAG"
-    assert [f.name for f in rurex.RegexFlag] == [
+    assert [f.name for f in rurex.RegexFlag if f] == [
         "ASCII", "IGNORECASE", "LOCALE", "UNICODE",
         "MULTILINE", "DOTALL", "VERBOSE", "DEBUG",
     ]
