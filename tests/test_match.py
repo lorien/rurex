@@ -385,6 +385,12 @@ def test_sub_template_errors_match_re():
         rurex.compile("(a)").sub(r"\g<z>", "a")
     with pytest.raises(rurex.error, match="missing >, unterminated name"):
         rurex.compile("(a)").sub(r"\g<1", "a")
+    # An empty name is "missing group name", with or without '>'.
+    for tpl in (rb"\g<", rb"\g<>"):
+        with pytest.raises(rurex.error, match="missing group name at position 3"):
+            rurex.match(rb"(a)", b"a").expand(tpl)
+        with pytest.raises(stdre.error, match="missing group name at position 3"):
+            stdre.match(rb"(a)", b"a").expand(tpl)
 
 
 # --- Regex conveniences ---------------------------------------------------

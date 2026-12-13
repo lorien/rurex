@@ -167,6 +167,9 @@ pub(crate) fn parse(
                 if i + 2 >= template.len() || template[i + 2] != b'<' {
                     return Err(TplError::error("missing <".to_string(), escape_pos + 2));
                 }
+                if i + 3 >= template.len() {
+                    return Err(TplError::error("missing group name".to_string(), i + 3));
+                }
                 let Some(rel) = template[i + 3..].iter().position(|&b| b == b'>') else {
                     return Err(TplError::error(
                         "missing >, unterminated name".to_string(),
@@ -174,6 +177,9 @@ pub(crate) fn parse(
                     ));
                 };
                 let content = &template[i + 3..i + 3 + rel];
+                if content.is_empty() {
+                    return Err(TplError::error("missing group name".to_string(), i + 3));
+                }
                 let after = i + 3 + rel + 1;
                 if !content.is_empty() && content.iter().all(u8::is_ascii_digit) {
                     let index: usize = std::str::from_utf8(content)
@@ -476,6 +482,9 @@ mod tests {
             "missing >, unterminated name"
         );
         assert_eq!(parse_str(r"\g", 1).unwrap_err().msg, "missing <");
+        // No name at all, with or without the closing '>'.
+        assert_eq!(parse_str(r"\g<", 1).unwrap_err().msg, "missing group name");
+        assert_eq!(parse_str(r"\g<>", 1).unwrap_err().msg, "missing group name");
     }
 
     #[test]
