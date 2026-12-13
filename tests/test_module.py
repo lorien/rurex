@@ -147,6 +147,12 @@ def test_regexflag_enum():
     ]
     # Deprecated-but-present constants, rejected on use like ours do.
     assert str(rurex.LOCALE) == "rurex.LOCALE"
+    # Unnamed bits in a composite render as hex, like re (3.11+).
+    if sys.version_info >= (3, 11):
+        for value in (3, 509):
+            assert str(rurex.RegexFlag(value)) == str(
+                stdre.RegexFlag(value)
+            ).replace("re.", "rurex.")
     # IntFlag members work wherever ints do, both directions.
     assert rurex.compile("a", rurex.I).flags == 34
     assert rurex.compile("a", stdre.IGNORECASE).flags == 34

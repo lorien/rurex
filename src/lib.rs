@@ -466,8 +466,11 @@ fn rurex(m: &Bound<'_, PyModule>) -> PyResult<()> {
     def __repr__(self):
         module = 'rurex'
         if self._name_ is not None:
+            # A composite name ends with its unnamed bits as a decimal
+            # integer ('IGNORECASE|1'); re renders those as hex.
             return '|'.join(
-                f'{module}.{n}' for n in self.name.split('|')
+                f'{module}.{n}' if not n.isdigit() else hex(int(n))
+                for n in self.name.split('|')
             )
         # Pre-3.11 enum machinery: composite values carry no computed
         # name -- decompose into canonical members instead.
