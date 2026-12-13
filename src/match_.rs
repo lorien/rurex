@@ -123,6 +123,25 @@ fn clamp_span(start: usize, end: usize, len: usize) -> (usize, usize) {
     (start.min(end), end)
 }
 
+/// The `group` argument of `Match.start`/`end`/`span`.
+///
+/// `re`'s signature is `start(group=0)`: an omitted argument means group
+/// 0, while an explicit `None` is an invalid group (`IndexError`). A
+/// plain `Option` cannot tell those apart, so the omitted case is its own
+/// value, injected by the `#[pyo3(signature = ...)]` default.
+pub(crate) enum GroupArg {
+    Omitted,
+    Given(Py<PyAny>),
+}
+
+impl<'a, 'py> FromPyObject<'a, 'py> for GroupArg {
+    type Error = PyErr;
+
+    fn extract(obj: pyo3::Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        Ok(GroupArg::Given(obj.to_owned().unbind()))
+    }
+}
+
 /// The result of a successful match: spans are pre-converted to Python
 /// units (character offsets for `str`, byte offsets for `bytes`), so no
 /// conversion work happens after construction.
@@ -402,23 +421,23 @@ impl Match {
     }
 
     /// Start offset of a group (-1 if it did not participate).
-    #[pyo3(signature = (group = None))]
-    fn start(&self, py: Python<'_>, group: Option<Py<PyAny>>) -> PyResult<isize> {
+    #[pyo3(signature = (group = GroupArg::Omitted))]
+    fn start(&self, py: Python<'_>, group: GroupArg) -> PyResult<isize> {
         let index = self.group_arg(py, group)?;
         Ok(self.spans_py[index].map_or(-1, |(s, _)| s as isize))
     }
 
     /// End offset of a group (-1 if it did not participate).
-    #[pyo3(signature = (group = None))]
-    fn end(&self, py: Python<'_>, group: Option<Py<PyAny>>) -> PyResult<isize> {
+    #[pyo3(signature = (group = GroupArg::Omitted))]
+    fn end(&self, py: Python<'_>, group: GroupArg) -> PyResult<isize> {
         let index = self.group_arg(py, group)?;
         Ok(self.spans_py[index].map_or(-1, |(_, e)| e as isize))
     }
 
     /// (start, end) offsets of a group ((-1, -1) if it did not
     /// participate).
-    #[pyo3(signature = (group = None))]
-    fn span(&self, py: Python<'_>, group: Option<Py<PyAny>>) -> PyResult<(isize, isize)> {
+    #[pyo3(signature = (group = GroupArg::Omitted))]
+    fn span(&self, py: Python<'_>, group: GroupArg) -> PyResult<(isize, isize)> {
         let index = self.group_arg(py, group)?;
         Ok(self.spans_py[index].map_or((-1, -1), |(s, e)| (s as isize, e as isize)))
     }
@@ -520,10 +539,10 @@ impl Match {
 
 impl Match {
     /// Resolve an optional group argument: None means group 0.
-    fn group_arg(&self, py: Python<'_>, group: Option<Py<PyAny>>) -> PyResult<usize> {
+    fn group_arg(&self, py: Python<'_>, group: GroupArg) -> PyResult<usize> {
         match group {
-            None => Ok(0),
-            Some(g) => self.resolve(g.bind(py)),
+            GroupArg::Omitted => Ok(0),
+            GroupArg::Given(g) => self.resolve(g.bind(py)),
         }
     }
 
