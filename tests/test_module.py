@@ -74,7 +74,7 @@ def test_public_surface():
         ]
         + ["I", "IGNORECASE", "M", "MULTILINE", "S", "DOTALL"]
         + ["U", "UNICODE", "X", "VERBOSE", "A", "ASCII"]
-        + ["L", "LOCALE", "DEBUG"]
+        + ["L", "LOCALE", "DEBUG", "NOFLAG"]
     )
     # PyO3 maintains __all__ on the extension module; maturin's package
     # shim re-exports the public names through it. The `counters` build
@@ -124,6 +124,15 @@ def test_regexflag_enum():
     assert str(rurex.I) == "rurex.IGNORECASE"
     assert str(rurex.I | rurex.M) == "rurex.IGNORECASE|rurex.MULTILINE"
     assert rurex.RegexFlag.__module__ == "rurex"
+    # NOFLAG is the explicit zero value, like `re.NOFLAG` (3.11+); it is not
+    # part of `RegexFlag`'s iteration, which skips zero-valued members.
+    assert rurex.NOFLAG == 0
+    assert rurex.RegexFlag.NOFLAG is rurex.NOFLAG
+    assert str(rurex.NOFLAG) == "rurex.NOFLAG"
+    assert repr(rurex.RegexFlag(0)) == "rurex.NOFLAG"
+    if hasattr(stdre, "NOFLAG"):
+        assert rurex.NOFLAG == stdre.NOFLAG
+        assert repr(stdre.NOFLAG) == "re.NOFLAG"
     assert [f.name for f in rurex.RegexFlag] == [
         "ASCII", "IGNORECASE", "LOCALE", "UNICODE",
         "MULTILINE", "DOTALL", "VERBOSE", "DEBUG",

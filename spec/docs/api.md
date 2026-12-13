@@ -61,6 +61,7 @@ friends can be passed directly:
 | `UNICODE`/`U`     | 32    | no-op for `str` (Unicode is the default), error for `bytes`   |
 | `VERBOSE`/`X`     | 64    | whitespace and `#` comments ignored in the pattern            |
 | `ASCII`/`A`       | 256   | ASCII-only `\w` `\d` `\s` `\b` and case folding (`str` only)  |
+| `NOFLAG`          | 0     | no flags (the explicit default)                               |
 
 Validation mirrors CPython's `re._parser.fix_flags`, including its
 messages: `UNICODE` with a `bytes` pattern raises `ValueError: cannot

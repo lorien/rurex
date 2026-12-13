@@ -440,6 +440,7 @@ fn rurex(m: &Bound<'_, PyModule>) -> PyResult<()> {
     DOTALL = 16
     VERBOSE = 64
     DEBUG = 128
+    NOFLAG = 0
 
     A = ASCII
     I = IGNORECASE
@@ -492,6 +493,7 @@ fn rurex(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "X",
         "VERBOSE",
         "DEBUG",
+        "NOFLAG",
     ] {
         m.add(name, flag_cls.getattr(name)?)?;
     }
