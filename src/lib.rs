@@ -29,7 +29,22 @@ use regexset::RegexSet;
 /// Maximum entries in the module pattern cache, like `re._MAXCACHE`.
 const MAX_CACHE: usize = 512;
 
-type CacheKey = (bool, Vec<u8>, u32);
+/// Cache key: the pattern's kind (see `pattern_kind`), its text bytes
+/// and the flags. `re` keys on the exact type, so an exact `str` and a
+/// subclass instance are separate entries (and `.pattern` stays the
+/// object that was passed).
+type CacheKey = (u8, Vec<u8>, u32);
+
+/// The pattern kind in the cache key: exact `str`, `str` subclass,
+/// exact `bytes`, `bytes` subclass. Only str/bytes reach the cache.
+fn pattern_kind(pattern: &Bound<'_, PyAny>) -> u8 {
+    match pattern.is_exact_instance_of::<PyString>() {
+        true => 0,
+        false if pattern.cast::<PyString>().is_ok() => 1,
+        false if pattern.is_exact_instance_of::<PyBytes>() => 2,
+        false => 3,
+    }
+}
 
 #[derive(Default)]
 struct CacheState {
@@ -77,9 +92,9 @@ struct LastHit {
 impl LastHit {
     /// Write the pattern into the slot's key buffer, reusing its
     /// capacity, and mark `rx` as not belonging to it.
-    fn stage(&mut self, bytes_mode: bool, flags: u32, text: &[u8]) {
+    fn stage(&mut self, kind: u8, flags: u32, text: &[u8]) {
         self.generation = 0;
-        self.key.0 = bytes_mode;
+        self.key.0 = kind;
         self.key.2 = flags;
         self.key.1.clear();
         self.key.1.extend_from_slice(text);
@@ -91,7 +106,7 @@ fn last_hit() -> &'static std::thread::LocalKey<RefCell<LastHit>> {
         static LAST: RefCell<LastHit> = const {
             RefCell::new(LastHit {
                 generation: 0,
-                key: (false, Vec::new(), 0),
+                key: (0, Vec::new(), 0),
                 rx: None,
             })
         };
@@ -117,15 +132,12 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
     // Borrow the pattern text (zero-copy) before any cache work: the
     // fast path compares it against the thread's last hit by slice, and
     // only a miss pays for a key.
-    let (bytes_mode, text): (bool, &[u8]) = if let Ok(s) = pattern.cast::<PyString>() {
-        (
-            false,
-            s.to_str()
-                .map_err(|_| PyTypeError::new_err("invalid str pattern"))?
-                .as_bytes(),
-        )
+    let text: &[u8] = if let Ok(s) = pattern.cast::<PyString>() {
+        s.to_str()
+            .map_err(|_| PyTypeError::new_err("invalid str pattern"))?
+            .as_bytes()
     } else if let Ok(b) = pattern.cast::<PyBytes>() {
-        (true, b.as_bytes())
+        b.as_bytes()
     } else {
         return Err(PyTypeError::new_err(format!(
             "pattern must be str or bytes, not {}",
@@ -133,12 +145,13 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
         )));
     };
 
+    let kind = pattern_kind(pattern);
     let generation = CACHE_GENERATION.load(Ordering::Relaxed);
     let hit = last_hit().with(|slot| {
         let mut slot = slot.borrow_mut();
         if let Some(rx) = &slot.rx
             && slot.generation == generation
-            && slot.key.0 == bytes_mode
+            && slot.key.0 == kind
             && slot.key.2 == flags
             && slot.key.1.as_slice() == text
         {
@@ -146,7 +159,7 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
         }
         // Stage this pattern in the slot's own key buffer and ask the
         // shared cache with it.
-        slot.stage(bytes_mode, flags, text);
+        slot.stage(kind, flags, text);
         let rx = CACHE
             .lock()
             .expect("pattern cache lock")
@@ -162,7 +175,7 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
     }
 
     let rx = Py::new(py, Regex::build(pattern, flags)?)?;
-    let key: CacheKey = (bytes_mode, text.to_vec(), flags);
+    let key: CacheKey = (kind, text.to_vec(), flags);
     {
         let mut cache = CACHE.lock().expect("pattern cache lock");
         if cache.map.len() >= MAX_CACHE {
@@ -175,7 +188,7 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
     }
     last_hit().with(|slot| {
         let mut slot = slot.borrow_mut();
-        slot.stage(bytes_mode, flags, text);
+        slot.stage(kind, flags, text);
         slot.rx = Some(rx.clone_ref(py));
         slot.generation = generation;
     });

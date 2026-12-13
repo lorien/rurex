@@ -112,3 +112,35 @@ def test_cache_is_bounded_fifo():
     assert first is not again
     recent = rurex.search(r"filler-599-pattern", "filler-599-pattern").re
     assert rurex.search(r"filler-599-pattern", "x filler-599-pattern x").re is recent
+
+
+def test_pattern_attribute_keeps_the_object_and_cache_keys_on_type():
+    # re.Pattern.pattern is the object passed in, and the module cache
+    # keys on the exact type, so a str subclass never gets the entry
+    # compiled from an exact str.
+    p = rurex.compile("a")
+    assert p.pattern is p.pattern
+
+    class Sub(str):
+        pass
+
+    class BSub(bytes):
+        pass
+
+    s = Sub("a")
+    b = BSub(b"b")
+    assert rurex.compile(s).pattern is s
+    assert stdre.compile(s).pattern is s
+    rurex.search("a", "a")
+    stdre.search("a", "a")
+    assert rurex.search(s, "a").re.pattern is s
+    assert stdre.search(s, "a").re.pattern is s
+    rurex.search(b"b", b"b")
+    stdre.search(b"b", b"b")
+    assert rurex.search(b, b"b").re.pattern is b
+    assert stdre.search(b, b"b").re.pattern is b
+    # Two exact str objects with the same text share one entry, as in re.
+    text = "shared-entry"
+    first = rurex.search(text, text).re
+    second = rurex.search("".join(["shared", "-entry"]), text).re
+    assert first is second

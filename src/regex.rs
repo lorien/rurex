@@ -41,6 +41,9 @@ pub struct Regex {
     inner: Inner,
     /// The pattern as the user gave it (`.pattern`, equality, repr).
     pattern: Pattern,
+    /// The object passed to `compile`/`Pattern(...)`, returned as is by
+    /// `.pattern` (a str/bytes subclass instance stays itself).
+    pattern_obj: Py<PyAny>,
     /// The engine source after inline-flag adjustment (leading global
     /// groups stripped, scoped `(?a:` rewritten to `(?-u:`).
     src: Pattern,
@@ -1349,6 +1352,7 @@ impl Regex {
         let regex = Regex {
             inner,
             pattern: pat,
+            pattern_obj: pattern.clone().unbind(),
             src,
             flags: cfg.stored_flags,
             groups,
@@ -2091,10 +2095,7 @@ impl Regex {
     /// The pattern text this regex was compiled from.
     #[getter]
     fn pattern<'py>(&self, py: Python<'py>) -> Bound<'py, PyAny> {
-        match &self.pattern {
-            Pattern::Text(s) => PyString::new(py, s).into_any(),
-            Pattern::Bytes(b) => PyBytes::new(py, b).into_any(),
-        }
+        self.pattern_obj.clone_ref(py).into_bound(py)
     }
 
     /// The flags value this regex was compiled with. Like `re`,
