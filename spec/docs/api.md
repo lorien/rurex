@@ -13,7 +13,7 @@ implementation is written against.
   regex, `bytes` compiles a bytes regex.
 - `rurex.compile_set(patterns, flags=0) -> RegexSet` — compile many
   patterns at once for single-pass membership matching.
-- `rurex.escape(text) -> str | bytes` — escape all regex
+- `rurex.escape(pattern) -> str | bytes` — escape all regex
   metacharacters (ASCII specials and whitespace; other characters
   pass through), mirroring `re.escape` for both types.
 - `rurex.error` — exception raised for pattern errors; subclasses

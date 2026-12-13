@@ -182,23 +182,23 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
     Ok(rx)
 }
 
-/// Escape all regex metacharacters in `text` (str or bytes, like
+/// Escape all regex metacharacters in `pattern` (str or bytes, like
 /// `re.escape`).
 #[pyfunction]
-fn escape<'py>(py: Python<'py>, string: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    if let Ok(s) = string.cast::<PyString>() {
+fn escape<'py>(py: Python<'py>, pattern: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    if let Ok(s) = pattern.cast::<PyString>() {
         let escaped = escape_bytes(
             s.to_str()
                 .map_err(|_| PyTypeError::new_err("invalid str argument"))?
                 .as_bytes(),
         );
         Ok(PyString::new(py, &String::from_utf8_lossy(&escaped)).into_any())
-    } else if let Ok(b) = string.cast::<PyBytes>() {
+    } else if let Ok(b) = pattern.cast::<PyBytes>() {
         Ok(PyBytes::new(py, &escape_bytes(b.as_bytes())).into_any())
     } else {
         Err(PyTypeError::new_err(format!(
             "escape() argument must be str or bytes, not {}",
-            string.get_type()
+            pattern.get_type()
         )))
     }
 }

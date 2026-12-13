@@ -111,6 +111,13 @@ def test_escape_type_error():
         rurex.escape(42)
 
 
+def test_escape_keyword_is_pattern_like_re():
+    # re.escape names its parameter `pattern`; a keyword call ports over.
+    assert rurex.escape(pattern="a.b") == re.escape(pattern="a.b")
+    with pytest.raises(TypeError):
+        rurex.escape(string="a.b")
+
+
 def test_regexflag_enum():
     # Mirrors re (3.11+): an IntFlag with stdlib values, short names
     # as aliases, module-prefixed str/repr, bidirectional interop with
