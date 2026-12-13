@@ -972,9 +972,11 @@ fn skip_opener_tail(b: &[u8], at: usize) -> usize {
     }
 }
 
-/// A group name as CPython shows it in an error. A bytes pattern's name
-/// is displayed as its bytes: printable ASCII as is, everything else as
-/// `\xNN` (CPython decodes the bytes as latin-1 and reprs them).
+/// A group name as CPython shows it in an error. For a bytes pattern the
+/// name is displayed as its bytes, escaped like `ascii()`: printable
+/// ASCII as is, `\t`/`\n`/`\r` named, everything else as `\xNN`
+/// (CPython decodes the bytes as latin-1 and reprs them). For a str
+/// pattern the name is quoted, escaping only the quote character.
 fn name_display(name: &str, bytes_mode: bool) -> String {
     if !bytes_mode {
         return if name.contains('\'') && !name.contains('"') {
@@ -987,6 +989,9 @@ fn name_display(name: &str, bytes_mode: bool) -> String {
     for &b in name.as_bytes() {
         match b {
             b'\\' => body.push_str("\\\\"),
+            b'\t' => body.push_str("\\t"),
+            b'\n' => body.push_str("\\n"),
+            b'\r' => body.push_str("\\r"),
             0x20..=0x7e => body.push(b as char),
             _ => body.push_str(&format!("\\x{b:02x}")),
         }

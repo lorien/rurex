@@ -151,17 +151,25 @@ def test_still_valid_patterns():
 
 def test_bytes_group_names_are_ascii_identifiers_like_re():
     # A bytes pattern's group name is a bytes identifier: ASCII only.
-    for pat in (
-        b"(?P<\xc3\xa9>a)",
-        b"(?P<\xe6\x97\xa5>a)",
-        b"(?P<1a>a)",
-        b"(?P< >a)",
-        b"(?P<a.>a)",
-    ):
+    # The expected text is the 3.13 wording rurex targets on every
+    # version; the local `re` is compared live only where it has it
+    # (3.10 renders the name as latin-1 text).
+    cases = {
+        b"(?P<\xc3\xa9>a)": "bad character in group name '\\xc3\\xa9' at position 4",
+        b"(?P<\xe6\x97\xa5>a)": "bad character in group name '\\xe6\\x97\\xa5' at position 4",
+        b"(?P<1a>a)": "bad character in group name '1a' at position 4",
+        b"(?P< >a)": "bad character in group name ' ' at position 4",
+        b"(?P<a.>a)": "bad character in group name 'a.' at position 4",
+        b"(?P<a'>a)": "bad character in group name \"a'\" at position 4",
+        b"(?P<a\tb>a)": "bad character in group name 'a\\tb' at position 4",
+    }
+    for pat, expected in cases.items():
         with pytest.raises(rurex.error) as ours:
             rurex.compile(pat)
-        with pytest.raises(stdre.error) as theirs:
-            stdre.compile(pat)
-        assert str(ours.value) == str(theirs.value)
+        assert str(ours.value) == expected
+        if sys.version_info >= (3, 13):
+            with pytest.raises(stdre.error) as theirs:
+                stdre.compile(pat)
+            assert str(theirs.value) == expected
     # A str pattern still accepts a non-ASCII identifier.
     assert rurex.compile("(?P<é>a)").match("a").group("é") == "a"

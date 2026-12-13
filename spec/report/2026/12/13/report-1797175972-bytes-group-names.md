@@ -18,14 +18,18 @@
 
 ### Docs checked
 
-- `spec/docs/api.md` group-name paragraphs — searched with
-  `rg -n "group name|groupindex" spec/docs/api.md`: they describe named
-  groups but not the identifier rule, so nothing was stale.
+- `spec/docs/api.md` group-name paragraphs and
+  `spec/docs/architecture.md:35` ("group names are checked against
+  `re`'s rules") — searched with
+  `rg -n "group name|groupindex" spec/docs`: api.md does not state the
+  identifier rule; architecture.md's claim stays true (now for bytes too),
+  so neither needed an edit.
 - `make docs-check` passes.
 
 ### Future-task notes
 
-- `[open]` `compile_set` still skips group-name validation entirely
-  (`rurex.compile_set([b"(?P<\xc3\xa9>a)"])` and even `(?P<1a>a)`
-  compile), a pre-existing gap wider than this issue; it is not covered
-  by issue 64's fix.
+- `[open]` `compile_set` skips `group_name_check`, so names the engine
+  accepts but `re` rejects still compile there
+  (`rurex.compile_set([b"(?P<\xc3\xa9>a)"])`, `'(?P<a.>a)'`); a
+  name the engine itself rejects (`(?P<1a>a)`) already fails. This is a
+  pre-existing gap wider than issue 64, not covered by its fix.
