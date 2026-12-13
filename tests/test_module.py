@@ -147,8 +147,9 @@ def test_regexflag_enum():
     ]
     # Deprecated-but-present constants, rejected on use like ours do.
     assert str(rurex.LOCALE) == "rurex.LOCALE"
-    # Unnamed bits in a composite render as hex, like re (3.11+).
-    if sys.version_info >= (3, 11):
+    # Unnamed bits in a composite render as hex, like re. Before 3.13
+    # re.RegexFlag still has TEMPLATE = 1, which it names instead.
+    if sys.version_info >= (3, 13):
         for value in (3, 509):
             assert str(rurex.RegexFlag(value)) == str(
                 stdre.RegexFlag(value)
