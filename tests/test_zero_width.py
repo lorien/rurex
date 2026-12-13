@@ -72,6 +72,19 @@ def test_scanner_and_split_after_fix():
             == re.Scanner(lex).scan("12 ab")[0])
 
 
+def test_scanner_lexicon_is_any_sequence():
+    # re.Scanner only indexes the lexicon, so any sequence works;
+    # rurex used to require a list.
+    lex = ((r"a", "A"), (r"b", "B"))
+    assert rurex.Scanner(lex).scan("ab") == re.Scanner(lex).scan("ab")
+
+    class Lexicon(list):
+        pass
+
+    sub = Lexicon([(r"a", "A")])
+    assert rurex.Scanner(sub).scan("a") == re.Scanner(sub).scan("a")
+
+
 def test_scanner_empty_lexicon_is_accepted_where_re_raises():
     # api.md, "Scanner objects": an empty lexicon is a valid empty
     # sequence of (pattern, action) pairs here; CPython builds a

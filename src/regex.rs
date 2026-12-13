@@ -3528,15 +3528,17 @@ pub struct Scanner {
 impl Scanner {
     #[new]
     #[pyo3(signature = (lexicon, flags = 0))]
-    fn new<'py>(py: Python<'py>, lexicon: &Bound<'py, PyList>, flags: u32) -> PyResult<Self> {
-        let mut phrases: Vec<String> = Vec::with_capacity(lexicon.len());
-        let mut actions: Vec<Py<PyAny>> = Vec::with_capacity(lexicon.len());
-        let mut lexicon_items: Vec<Py<PyAny>> = Vec::with_capacity(lexicon.len());
+    fn new<'py>(py: Python<'py>, lexicon: &Bound<'py, PyAny>, flags: u32) -> PyResult<Self> {
+        // Any iterable, as `re.Scanner` takes it (a list, a tuple, ...).
+        let entries = lexicon.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+        let mut phrases: Vec<String> = Vec::with_capacity(entries.len());
+        let mut actions: Vec<Py<PyAny>> = Vec::with_capacity(entries.len());
+        let mut lexicon_items: Vec<Py<PyAny>> = Vec::with_capacity(entries.len());
         // Where each entry's text starts in the compound pattern, in
         // characters: in `(a)|(b)` the second entry starts at 5.
-        let mut entry_starts: Vec<usize> = Vec::with_capacity(lexicon.len());
+        let mut entry_starts: Vec<usize> = Vec::with_capacity(entries.len());
         let mut start = 1;
-        for entry in lexicon.iter() {
+        for entry in entries {
             let pair = entry.extract::<(&str, Bound<'py, PyAny>)>().map_err(|_| {
                 PyTypeError::new_err("lexicon must be a sequence of (pattern, action) pairs")
             })?;
