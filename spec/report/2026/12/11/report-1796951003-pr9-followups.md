@@ -209,10 +209,12 @@ rows are reported above.
 - [open] The telegram point's instruction ratio is over the whole child
   process (corpus load included), because the corpus point reports no
   call count; it understates the instruction share of the timed loop.
-- [open] Issue #69: `FindIter::step`'s doc comment (`src/regex.rs:3186`)
+- [acted] Issue #69: `FindIter::step`'s doc comment (`src/regex.rs:3186`)
   still says "releasing the GIL around the scan", the claim this change
   corrected in `api.md`. Filed separately as pre-existing, with the
   `per_step` rationale as the fix.
+  Resolved: the comment now says the step scans with the GIL held and
+  points at `per_step`.
 
 ### Tooling/process
 

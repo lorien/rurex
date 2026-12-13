@@ -10,6 +10,9 @@
 - The claim was the last place stating the per-step release;
   `spec/docs/api.md:136` was already corrected by #67 and now agrees
   with the code, so no document changed.
+- Marked the matching `[open]` item in
+  `spec/report/2026/12/11/report-1796951003-pr9-followups.md` as
+  `[acted]`, with a one-line note naming the resolution.
 
 ### Docs checked
 
@@ -17,9 +20,11 @@
   (`per_step` ...)" — read against `per_step` (`src/regex.rs:382`) and
   `FindIter::step`; still true, no edit.
 - `src/regex.rs:3188` (the comment itself) — searched with
-  `grep -rn "releasing the GIL" spec/docs src`: the remaining hits
-  (`src/regex.rs:351` `maybe_detach`, `:1976` `findall`) describe
-  whole-window scans and are correct.
+  `rg -n "releasing the GIL" src spec/docs`: the remaining hits are
+  `src/regex.rs:351` (`maybe_detach`'s doc), `src/utf8.rs:1253`,
+  `spec/docs/index.md:141` and
+  `spec/docs/adr/0032-str-subclass-same-path.md:151` (transcoding and
+  whole-window scans), all correct.
 
 ### Future-task notes
 
