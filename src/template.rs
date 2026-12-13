@@ -137,11 +137,12 @@ pub(crate) fn parse(
             pieces.push(Piece::Lit(lit_start..upto));
         }
     };
+    // `pos` is the position CPython reports for the reference.
     let group = |pieces: &mut Vec<Piece>, index: usize, pos: usize| -> Result<(), TplError> {
         if index > ngroups {
             return Err(TplError::error(
                 format!("invalid group reference {index}"),
-                pos + 1,
+                pos,
             ));
         }
         pieces.push(Piece::Group(index));
@@ -195,13 +196,13 @@ pub(crate) fn parse(
                         ));
                     }
                     flush(&mut pieces, i, lit_start);
-                    group(&mut pieces, index, escape_pos)?;
+                    group(&mut pieces, index, i + 3)?;
                 } else {
                     let name = String::from_utf8_lossy(content).into_owned();
                     match names.get(name.as_str()) {
                         Some(&index) => {
                             flush(&mut pieces, i, lit_start);
-                            group(&mut pieces, index, escape_pos)?;
+                            group(&mut pieces, index, i + 3)?;
                         }
                         None => {
                             return Err(TplError {
@@ -266,7 +267,7 @@ pub(crate) fn parse(
                 let digits = std::str::from_utf8(&template[i + 1..digits_end]).unwrap_or("");
                 let index: usize = digits.parse().unwrap_or(usize::MAX);
                 flush(&mut pieces, i, lit_start);
-                group(&mut pieces, index, escape_pos)?;
+                group(&mut pieces, index, escape_pos + 1)?;
                 lit_start = digits_end;
                 i = digits_end;
             }
@@ -446,6 +447,11 @@ mod tests {
             parse_str(r"\g<100>", 0).unwrap_err().msg,
             "invalid group reference 100"
         );
+        // CPython positions a \g<...> reference at the first character
+        // inside '<', and a plain \N one at the digit.
+        assert_eq!(parse_str(r"\g<2>", 1).unwrap_err().pos, 3);
+        assert_eq!(parse_str(r"x\g<2>", 1).unwrap_err().pos, 4);
+        assert_eq!(parse_str(r"\2", 1).unwrap_err().pos, 1);
     }
 
     #[test]

@@ -381,6 +381,11 @@ def test_sub_template_errors_match_re():
         rurex.compile("x").sub(r"\q", "abc")  # eager, even with no match
     with pytest.raises(rurex.error, match="invalid group reference 1 at position 1"):
         rurex.compile("x").sub(r"\1", "x")
+    # \g<N> is positioned at the first character inside '<', like re.
+    with pytest.raises(rurex.error, match="invalid group reference 9 at position 3"):
+        rurex.compile("(a)").sub(r"\g<9>", "a")
+    with pytest.raises(rurex.error, match="invalid group reference 9 at position 4"):
+        rurex.compile("(a)").sub(r"x\g<9>", "a")
     with pytest.raises(IndexError, match="unknown group name"):
         rurex.compile("(a)").sub(r"\g<z>", "a")
     with pytest.raises(rurex.error, match="missing >, unterminated name"):
