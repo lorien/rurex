@@ -18,7 +18,7 @@ After task is done do these action (in this very order):
   section against `BASE` (`make check` deliberately runs only the checks
   that do not need the report)
 - reconcile report markers (see `report_tracking.md`): run
-  `grep -rn "\[open\]|\[needs-decision\]" spec/report/` and mark `[acted]`
+  `rg -n '\[open\]|\[needs-decision\]' spec/report/` and mark `[acted]`
   any item this work resolved, appending a one-line note; the reported set
   must contain only items that are genuinely still open or undecided
 - make a new github commit, in commit message describe what you have done

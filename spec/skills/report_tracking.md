@@ -40,12 +40,13 @@ marker is one place a status lives and an issue is another, so the grep
 below covers the report side only. Resolving a task's own report is not
 enough — the originating report must be marked too. This is mandatory and
 is verified before the final commit (see `work.md`): the set reported by
-`grep -rn "\[open\]|\[needs-decision\]" spec/report/` must contain only
-items that are genuinely still open or undecided.
+`rg -n '\[open\]|\[needs-decision\]' spec/report/` must contain only
+items that are genuinely still open or undecided, and is non-empty while
+any item is (plain `grep` reads `|` as a literal, so it matches nothing).
 
 There is no roll-up file: the set of still-open items is derived from the
 reports themselves, e.g.
-`grep -rn "\[open\]|\[needs-decision\]" spec/report/`.
+`rg -n '\[open\]|\[needs-decision\]' spec/report/`.
 
 Traceability: markers carry no commit hashes. The resolution commit of an
 item is found via `git blame` on the marker line, or `git log -S

@@ -83,9 +83,11 @@
 
 ### Tooling/process
 
-- [open] Issue #74: `spec/skills/report_tracking.md:43,48` and
+- [acted] Issue #74: `spec/skills/report_tracking.md:43,48` and
   `spec/skills/work.md:21` instruct
   `grep -rn "\[open\]|\[needs-decision\]" spec/report/`; GNU grep reads
   `|` in a BRE as a literal, so the command matches nothing and exits 1
   while `rg -n '\[open\]|\[needs-decision\]' spec/report/` finds 252
   lines. Both files should say `rg -n` or `grep -rnE`.
+  Resolved: both files now prescribe
+  `rg -n '\[open\]|\[needs-decision\]' spec/report/`.
