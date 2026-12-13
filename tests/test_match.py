@@ -339,6 +339,23 @@ def test_sub_count_and_subn():
     assert rx.subn("b", "banana", 2) == ("bbnbna", 2)
 
 
+def test_negative_maxsplit_and_count_do_nothing_like_re():
+    # re reads a negative maxsplit/count as "no work", while 0 is
+    # unlimited, for the module forms and the Pattern methods.
+    for module in (rurex, stdre):
+        assert module.split("b", "bab", maxsplit=-1) == ["bab"]
+        assert module.split(b"b", b"bab", maxsplit=-1) == [b"bab"]
+        assert module.sub("b", "-", "bab", count=-1) == "bab"
+        assert module.subn(b"b", b"-", b"bab", count=-1) == (b"bab", 0)
+        p = module.compile("b")
+        assert p.split("bab", -1) == ["bab"]
+        assert p.sub("-", "bab", -1) == "bab"
+        assert p.subn("-", "bab", -1) == ("bab", 0)
+        # 0 stays unlimited.
+        assert p.split("bab", 0) == ["", "a", ""]
+        assert p.sub("-", "bab", 0) == "-a-"
+
+
 def test_sub_callable():
     rx = rurex.compile(r"\d+")
     assert rx.sub(lambda m: str(len(m[0])), "a123b7c") == "a3b1c"

@@ -1792,7 +1792,7 @@ impl Regex {
         this: &Py<Regex>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        maxsplit: usize,
+        maxsplit: isize,
     ) -> PyResult<Bound<'py, PyList>> {
         let slf = this.bind(py).get();
         let bytes_mode = matches!(slf.inner, Inner::Bytes(_));
@@ -1803,6 +1803,15 @@ impl Regex {
             // `str` gets here, since only a cold `str` is prefiltered.
             return PyList::new(py, [unmatched_text(py, string)?]);
         };
+        if maxsplit < 0 {
+            // `re` treats a negative maxsplit as "split nothing": one
+            // whole piece, the original `str` or a `bytes` copy.
+            return match &hay {
+                Hay::Text(..) => PyList::new(py, [unmatched_text(py, string)?]),
+                Hay::Bytes(b) => PyList::new(py, [PyBytes::new(py, b)]),
+            };
+        }
+        let maxsplit = maxsplit as usize;
         match (hay, &slf.inner) {
             (Hay::Text(s, mapped, _), Inner::Text(engine)) => {
                 let retry = slf.retry_engine().map(Arc::as_ref);
@@ -2304,7 +2313,7 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        maxsplit: usize,
+        maxsplit: isize,
     ) -> PyResult<Bound<'py, PyList>> {
         let this = py_handle(&slf, py);
         Self::split_from(&this, py, string, maxsplit)
@@ -2318,7 +2327,7 @@ impl Regex {
         py: Python<'_>,
         repl: &Bound<'_, PyAny>,
         string: &Bound<'_, PyAny>,
-        count: usize,
+        count: isize,
     ) -> PyResult<Py<PyAny>> {
         let this = py_handle(&slf, py);
         let (result, _) = substitute(&this, py, repl, string, count)?;
@@ -2332,7 +2341,7 @@ impl Regex {
         py: Python<'_>,
         repl: &Bound<'_, PyAny>,
         string: &Bound<'_, PyAny>,
-        count: usize,
+        count: isize,
     ) -> PyResult<(Py<PyAny>, usize)> {
         let this = py_handle(&slf, py);
         substitute(&this, py, repl, string, count)
@@ -2797,7 +2806,7 @@ pub(crate) fn substitute(
     py: Python<'_>,
     repl: &Bound<'_, PyAny>,
     string: &Bound<'_, PyAny>,
-    count: usize,
+    count: isize,
 ) -> PyResult<(Py<PyAny>, usize)> {
     let reg: &Regex = this.bind(py).get();
     let bytes_mode = matches!(reg.inner, Inner::Bytes(_));
@@ -2856,6 +2865,15 @@ pub(crate) fn substitute(
         // Nothing matched: the haystack itself, as in `split_from`.
         return Ok((unmatched_text(py, string)?.unbind(), 0));
     };
+    if count < 0 {
+        // `re` treats a negative count as "replace nothing" (0 is
+        // unlimited): the original `str`, or a `bytes` copy.
+        return Ok(match &hay {
+            Hay::Text(..) => (unmatched_text(py, string)?.unbind(), 0),
+            Hay::Bytes(b) => (PyBytes::new(py, b).into_any().unbind(), 0),
+        });
+    }
+    let count = count as usize;
     // Every match becomes the same text, and no match is empty, so the
     // matches are just the engine's non-overlapping spans: no captures,
     // no zero-width retry.

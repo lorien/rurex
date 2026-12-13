@@ -343,7 +343,7 @@ fn split<'py>(
     py: Python<'py>,
     pattern: &Bound<'py, PyAny>,
     string: &Bound<'py, PyAny>,
-    maxsplit: usize,
+    maxsplit: isize,
     flags: u32,
 ) -> PyResult<Bound<'py, PyAny>> {
     let rx = cached_compile(py, pattern, flags)?;
@@ -357,7 +357,7 @@ fn sub<'py>(
     pattern: &Bound<'py, PyAny>,
     repl: &Bound<'py, PyAny>,
     string: &Bound<'py, PyAny>,
-    count: usize,
+    count: isize,
     flags: u32,
 ) -> PyResult<Bound<'py, PyAny>> {
     let rx = cached_compile(py, pattern, flags)?;
@@ -372,7 +372,7 @@ fn subn(
     pattern: &Bound<'_, PyAny>,
     repl: &Bound<'_, PyAny>,
     string: &Bound<'_, PyAny>,
-    count: usize,
+    count: isize,
     flags: u32,
 ) -> PyResult<(Py<PyAny>, usize)> {
     let rx = cached_compile(py, pattern, flags)?;
