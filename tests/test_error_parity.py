@@ -211,3 +211,28 @@ def test_multiline_error_puts_line_column_after_the_position():
     with pytest.raises(stdre.error) as theirs:
         stdre.sub("(a)", "a\n\\q", "a")
     assert str(ours.value) == str(theirs.value)
+
+
+def test_min_repeat_greater_than_max_repeat_matches_re():
+    for pat in (
+        "a{2,1}",
+        "a{2,1}?",
+        "a{1000000000,1}",
+        "xa{2,1}b",
+        "(?P<x>a{2,1})",
+        "{2,1}",
+        "{2,1}?",
+        "*{2,1}",
+        "é{2,1}",
+        b"a{2,1}",
+    ):
+        with pytest.raises(rurex.error) as ours:
+            rurex.compile(pat)
+        with pytest.raises(stdre.error) as theirs:
+            stdre.compile(pat)
+        assert str(ours.value) == str(theirs.value)
+        assert (ours.value.pos, ours.value.lineno, ours.value.colno) == (
+            theirs.value.pos,
+            theirs.value.lineno,
+            theirs.value.colno,
+        )

@@ -126,7 +126,19 @@ pub(crate) fn cppythonize_ast(
             let (msg, pos) = bad_character_range(pattern, at);
             Some((msg, pos))
         }
-        K::RepetitionMissing => Some(("nothing to repeat".to_string(), at)),
+        K::RepetitionMissing => {
+            // `{2,1}` with nothing before it: CPython checks the range
+            // before complaining about the missing operand.
+            match invalid_counted_repeat(pattern, at) {
+                Some(p) => Some(("min repeat greater than max repeat".to_string(), p)),
+                None => Some(("nothing to repeat".to_string(), at)),
+            }
+        }
+        K::RepetitionCountInvalid => {
+            // `a{2,1}`: CPython names the range and points just past
+            // the '{' (the engine's span starts at it).
+            Some(("min repeat greater than max repeat".to_string(), at + 1))
+        }
         K::EscapeUnexpectedEof => {
             // A trailing `\x` (EOF before two hex digits) is
             // "incomplete escape \x"; a bare trailing backslash is
@@ -360,6 +372,18 @@ pub(crate) fn cppythonize_hir(
         K::UnicodePropertyNotFound => Some(("bad escape \\p".to_string(), at)),
         _ => None,
     }
+}
+
+/// If a `{m,n}` with `m > n` starts at `at`, the offset CPython reports
+/// for "min repeat greater than max repeat" (just past the `{`).
+fn invalid_counted_repeat(pattern: &str, at: usize) -> Option<usize> {
+    let rest = pattern.get(at..)?;
+    let inner = rest.strip_prefix('{')?;
+    let body = inner.split_once('}')?.0;
+    let (min, max) = body.split_once(',')?;
+    let min: u64 = min.parse().ok()?;
+    let max: u64 = max.parse().ok()?;
+    (min > max).then_some(at + 1)
 }
 
 /// True when `name` is a Python identifier (group-name rules).
