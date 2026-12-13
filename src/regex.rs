@@ -3185,7 +3185,13 @@ impl FindIter {
 }
 
 impl FindIter {
-    /// Produce the next match, releasing the GIL around the scan.
+    /// Produce the next match.
+    ///
+    /// Each step scans with the GIL held (`per_step`): a step normally
+    /// ends just past the previous match, so the handoff could not be
+    /// paid back (see `per_step`'s rationale). Whole-window scans
+    /// (`search`, `fullmatch`, `findall`) still release it through
+    /// `maybe_detach`.
     pub(crate) fn step(&mut self, py: Python<'_>) -> PyResult<Option<Match>> {
         if self.done || self.scan > self.end_b {
             self.done = true;
