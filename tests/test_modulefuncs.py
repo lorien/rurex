@@ -124,6 +124,9 @@ def test_pattern_attribute_keeps_the_object_and_cache_keys_on_type():
     class Sub(str):
         pass
 
+    class Other(str):
+        pass
+
     class BSub(bytes):
         pass
 
@@ -144,3 +147,9 @@ def test_pattern_attribute_keeps_the_object_and_cache_keys_on_type():
     first = rurex.search(text, text).re
     second = rurex.search("".join(["shared", "-entry"]), text).re
     assert first is second
+    # Two different subclasses do not share one, as in re.
+    other = Other("z")
+    sub = Sub("z")
+    assert rurex.search(sub, "z").re is not rurex.search(other, "z").re
+    assert stdre.search(sub, "z").re is not stdre.search(other, "z").re
+    assert rurex.search(other, "z").re.pattern is other

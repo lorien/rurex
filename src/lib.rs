@@ -29,21 +29,21 @@ use regexset::RegexSet;
 /// Maximum entries in the module pattern cache, like `re._MAXCACHE`.
 const MAX_CACHE: usize = 512;
 
-/// Cache key: the pattern's kind (see `pattern_kind`), its text bytes
-/// and the flags. `re` keys on the exact type, so an exact `str` and a
-/// subclass instance are separate entries (and `.pattern` stays the
-/// object that was passed).
-type CacheKey = (u8, Vec<u8>, u32);
+/// Cache key: the pattern's exact type (its address, see
+/// `pattern_type_ptr`), its text bytes and the flags. `re` keys on the
+/// exact type, so an exact `str` and a subclass instance are separate
+/// entries (and `.pattern` stays the object that was passed).
+type CacheKey = (usize, Vec<u8>, u32);
 
-/// The pattern kind in the cache key: exact `str`, `str` subclass,
-/// exact `bytes`, `bytes` subclass. Only str/bytes reach the cache.
-fn pattern_kind(pattern: &Bound<'_, PyAny>) -> u8 {
-    match pattern.is_exact_instance_of::<PyString>() {
-        true => 0,
-        false if pattern.cast::<PyString>().is_ok() => 1,
-        false if pattern.is_exact_instance_of::<PyBytes>() => 2,
-        false => 3,
-    }
+/// The address of the pattern's type, the first cache-key component.
+///
+/// A raw address is enough: every entry in the shared cache is a `Regex`
+/// that holds its pattern object, so the pattern's type is alive exactly
+/// as long as any entry keyed by it, and the per-thread slot holds the
+/// same `Regex` (or has generation 0, where the key is never compared for
+/// a hit). The address is only compared, never dereferenced.
+fn pattern_type_ptr(pattern: &Bound<'_, PyAny>) -> usize {
+    pattern.get_type().as_ptr() as usize
 }
 
 #[derive(Default)]
@@ -92,9 +92,9 @@ struct LastHit {
 impl LastHit {
     /// Write the pattern into the slot's key buffer, reusing its
     /// capacity, and mark `rx` as not belonging to it.
-    fn stage(&mut self, kind: u8, flags: u32, text: &[u8]) {
+    fn stage(&mut self, type_ptr: usize, flags: u32, text: &[u8]) {
         self.generation = 0;
-        self.key.0 = kind;
+        self.key.0 = type_ptr;
         self.key.2 = flags;
         self.key.1.clear();
         self.key.1.extend_from_slice(text);
@@ -145,13 +145,13 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
         )));
     };
 
-    let kind = pattern_kind(pattern);
+    let type_ptr = pattern_type_ptr(pattern);
     let generation = CACHE_GENERATION.load(Ordering::Relaxed);
     let hit = last_hit().with(|slot| {
         let mut slot = slot.borrow_mut();
         if let Some(rx) = &slot.rx
             && slot.generation == generation
-            && slot.key.0 == kind
+            && slot.key.0 == type_ptr
             && slot.key.2 == flags
             && slot.key.1.as_slice() == text
         {
@@ -159,7 +159,7 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
         }
         // Stage this pattern in the slot's own key buffer and ask the
         // shared cache with it.
-        slot.stage(kind, flags, text);
+        slot.stage(type_ptr, flags, text);
         let rx = CACHE
             .lock()
             .expect("pattern cache lock")
@@ -175,7 +175,7 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
     }
 
     let rx = Py::new(py, Regex::build(pattern, flags)?)?;
-    let key: CacheKey = (kind, text.to_vec(), flags);
+    let key: CacheKey = (type_ptr, text.to_vec(), flags);
     {
         let mut cache = CACHE.lock().expect("pattern cache lock");
         if cache.map.len() >= MAX_CACHE {
@@ -188,7 +188,7 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
     }
     last_hit().with(|slot| {
         let mut slot = slot.borrow_mut();
-        slot.stage(kind, flags, text);
+        slot.stage(type_ptr, flags, text);
         slot.rx = Some(rx.clone_ref(py));
         slot.generation = generation;
     });
