@@ -214,7 +214,10 @@ impl Match {
                 .as_deref()
                 .is_some_and(|names| names.iter().any(|n| n.is_some()));
             if has_names {
-                item.hash()?;
+                // A throwaway dict lookup raises CPython's own error,
+                // worded by the running interpreter exactly as `re`'s
+                // `groupindex` lookup is (3.14 added a prefix).
+                PyDict::new(item.py()).get_item(item)?;
             }
             Err(PyIndexError::new_err("no such group"))
         }
