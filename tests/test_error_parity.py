@@ -147,3 +147,21 @@ def test_still_valid_patterns():
         r"\x41", "(a)*", "(?:a){1,2}", "x(?i:a)y",
     ]:
         rurex.compile(pat)
+
+
+def test_bytes_group_names_are_ascii_identifiers_like_re():
+    # A bytes pattern's group name is a bytes identifier: ASCII only.
+    for pat in (
+        b"(?P<\xc3\xa9>a)",
+        b"(?P<\xe6\x97\xa5>a)",
+        b"(?P<1a>a)",
+        b"(?P< >a)",
+        b"(?P<a.>a)",
+    ):
+        with pytest.raises(rurex.error) as ours:
+            rurex.compile(pat)
+        with pytest.raises(stdre.error) as theirs:
+            stdre.compile(pat)
+        assert str(ours.value) == str(theirs.value)
+    # A str pattern still accepts a non-ASCII identifier.
+    assert rurex.compile("(?P<é>a)").match("a").group("é") == "a"

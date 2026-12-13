@@ -972,10 +972,41 @@ fn skip_opener_tail(b: &[u8], at: usize) -> usize {
     }
 }
 
+/// A group name as CPython shows it in an error. A bytes pattern's name
+/// is displayed as its bytes: printable ASCII as is, everything else as
+/// `\xNN` (CPython decodes the bytes as latin-1 and reprs them).
+fn name_display(name: &str, bytes_mode: bool) -> String {
+    if !bytes_mode {
+        return if name.contains('\'') && !name.contains('"') {
+            format!("\"{name}\"")
+        } else {
+            format!("'{}'", name.replace('\'', "\\'"))
+        };
+    }
+    let mut body = String::with_capacity(name.len());
+    for &b in name.as_bytes() {
+        match b {
+            b'\\' => body.push_str("\\\\"),
+            0x20..=0x7e => body.push(b as char),
+            _ => body.push_str(&format!("\\x{b:02x}")),
+        }
+    }
+    // Python's repr picks the quote that needs no escaping.
+    if body.contains('\'') && !body.contains('"') {
+        format!("\"{body}\"")
+    } else {
+        format!("'{}'", body.replace('\'', "\\'"))
+    }
+}
+
 /// Validate `(?P<name>` group names the way CPython does: the engine
 /// accepts names the `re` parser rejects (e.g. `(?P<a.>)`). Returns
 /// the CPython message and byte offset of the first bad name.
-pub fn group_name_check(pattern: &str) -> Option<(String, usize)> {
+///
+/// A bytes pattern's name is a bytes identifier, so it is ASCII-only
+/// (`bytes.isidentifier`); a non-ASCII one is reported with its bytes
+/// escaped (`'\xc3\xa9'`), as CPython does.
+pub fn group_name_check(pattern: &str, bytes_mode: bool) -> Option<(String, usize)> {
     let bytes = pattern.as_bytes();
     // Snap forward to a char boundary (escapes may skip into a
     // multi-byte character).
@@ -1013,13 +1044,27 @@ pub fn group_name_check(pattern: &str) -> Option<(String, usize)> {
             };
             let name = &pattern[name_start..end];
             let valid = !name.is_empty()
-                && name
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_alphabetic() || c == '_')
-                && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+                && if bytes_mode {
+                    name.is_ascii()
+                        && name
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                } else {
+                    name.chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphabetic() || c == '_')
+                        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                };
             if !valid && !name.is_empty() {
-                return Some((format!("bad character in group name '{name}'"), name_start));
+                return Some((
+                    format!(
+                        "bad character in group name {}",
+                        name_display(name, bytes_mode)
+                    ),
+                    name_start,
+                ));
             }
             i = end + 1;
             continue;
