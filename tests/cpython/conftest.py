@@ -135,7 +135,6 @@ EXPECTED = {
     "ReTests.test_findall_possessive_quantifiers": "possessive quantifiers unsupported: engine parses a*+ as stacked repetition (ADR-0002)",
     "ReTests.test_flags": "LOCALE/L flag unsupported (ADR-0004)",
     "ReTests.test_fullmatch_atomic_grouping": "atomic groups (?>...) unsupported (ADR-0002)",
-    "ReTests.test_getattr": "error-message/position parity (follow-up task)",
     "ReTests.test_ignore_case": "backreferences unsupported (ADR-0002)",
     "ReTests.test_locale_flag": "LOCALE/L flag unsupported (ADR-0004)",
     "ReTests.test_look_behind_overflow": "lookaround unsupported (engine has no backtracking; ADR-0002)",

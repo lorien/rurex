@@ -159,6 +159,10 @@ def test_regs_is_a_tuple_of_pairs_like_re():
     assert isinstance(m.regs, tuple)
     assert all(isinstance(pair, tuple) for pair in m.regs)
     assert hash(m.regs) == hash(((0, 1), (0, 1), (-1, -1)))
+    # The same getter serves a bytes match.
+    mb = rurex.compile(rb"(a)(b)?").search(b"a")
+    assert mb.regs == ((0, 1), (0, 1), (-1, -1))
+    assert mb.regs == stdre.compile(rb"(a)(b)?").search(b"a").regs
 
 
 def test_match_lastindex_lastgroup():
