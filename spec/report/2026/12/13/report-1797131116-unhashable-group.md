@@ -4,14 +4,17 @@
 
 - `Match::resolve` (`src/match_.rs`) now hashes a group argument that is
   neither an int nor a `str` before reporting `IndexError: no such
-  group`. `re` resolves such an argument in `groupindex`, a dict, so an
+  group` — but only when the pattern has named groups, because `re`
+  resolves such an argument in `groupindex`, a dict, only then. An
   unhashable one (`{}`, `[]`, `bytearray`) leaks the lookup's
   `TypeError: unhashable type: ...` first; a hashable unknown one
-  (`b"w"`, `1.5`, `(1,)`) still gives `IndexError`.
+  (`b"w"`, `1.5`, `(1,)`) still gives `IndexError`, and without named
+  groups the argument is never hashed.
 - New test `test_unhashable_group_argument_raises_type_error_like_re` in
   `tests/test_match.py` covers `group`, `start`, `end`, `span` and
-  `m[...]` for three unhashable values, compares the message with `re`,
-  and pins the hashable-unknown case as `IndexError`.
+  `m[...]` for three unhashable values, compares the exact message with
+  `re` for each accessor, pins the hashable-unknown case as
+  `IndexError`, and checks an unnamed pattern stays `IndexError`.
 
 ### Docs checked
 

@@ -204,10 +204,18 @@ impl Match {
             }
             Err(PyIndexError::new_err("no such group"))
         } else {
-            // `re` looks a non-int group up in `groupindex`, a dict: an
-            // unhashable argument leaks the lookup's `TypeError` before
-            // the missing key becomes `IndexError: no such group`.
-            item.hash()?;
+            // `re` looks a non-int group up in `groupindex`, a dict,
+            // but only when the pattern has named groups: then an
+            // unhashable argument leaks the lookup's `TypeError`
+            // before the missing key becomes `IndexError: no such
+            // group`. Without names it is `IndexError` directly.
+            let has_names = self
+                .names
+                .as_deref()
+                .is_some_and(|names| names.iter().any(|n| n.is_some()));
+            if has_names {
+                item.hash()?;
+            }
             Err(PyIndexError::new_err("no such group"))
         }
     }
