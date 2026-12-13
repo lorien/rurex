@@ -159,6 +159,13 @@ def test_start_end_span_omitted_is_group_0_but_none_is_index_error():
         with pytest.raises(IndexError, match="no such group"):
             getattr(m, meth)(None)
     assert m.start(1) == 0 and m.span(1) == (0, 1)
+    # The keyword form is still accepted; #81 makes it positional-only.
+    assert m.start(group=1) == 0
+    # The same getter serves a bytes match.
+    mb = rurex.compile(rb"(a)").search(b"a")
+    assert mb.start() == 0 and mb.span() == (0, 1)
+    with pytest.raises(IndexError, match="no such group"):
+        mb.end(None)
 
 
 def test_regs_is_a_tuple_of_pairs_like_re():

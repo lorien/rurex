@@ -16,7 +16,7 @@
 
 ### Docs checked
 
-- `spec/docs/api.md:290` ("`start(group=0)`, `end(group=0)`,
+- `spec/docs/api.md:298` ("`start(group=0)`, `end(group=0)`,
   `span(group=0)`") — still accurate: an omitted argument is group 0.
   Searched with `rg -n "start\(group|end\(group|span\(group" spec/docs
   README.md`: one hit, unchanged.
@@ -24,8 +24,9 @@
 
 ### Future-task notes
 
-- The issue's related note stays open: `Pattern.search(s, 0,
+- [open] The issue's related note stays open: `Pattern.search(s, 0,
   endpos=None)` is accepted by rurex while `re` raises `TypeError`.
   Fixing it needs the same omitted-vs-`None` distinction on every
-  `endpos` parameter (a sentinel type), which is a wider change than
-  this issue; it is not documented in api.md yet either.
+  `endpos` parameter (a sentinel type), which is wider than this issue.
+  api.md documents `endpos=None` as the default, but not this
+  divergence from `re`.
