@@ -76,7 +76,7 @@ pub(crate) fn line_col_bytes(pattern: &[u8], byte_pos: usize) -> (usize, usize) 
 /// `msg`, `pattern`, `pos`, `lineno`, `colno`.
 ///
 /// The exception message mirrors CPython's formatting: `"{msg} at
-/// position {pos}"`, with `(line L, column C)` inserted for multi-line
+/// position {pos}"`, with `(line L, column C)` appended for multi-line
 /// patterns. `None` position (engine-limit errors, e.g. compiled too
 /// big) yields a bare message and `None` attributes.
 pub(crate) fn make_error(
@@ -92,7 +92,7 @@ pub(crate) fn make_error(
         text = format!("{msg} at position {p}");
         if lineno.is_some_and(|l| l > 1) {
             text = format!(
-                "{msg} (line {}, column {}) at position {p}",
+                "{msg} at position {p} (line {}, column {})",
                 lineno.unwrap(),
                 colno.unwrap()
             );

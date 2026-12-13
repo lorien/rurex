@@ -191,3 +191,23 @@ def test_group_names_follow_isidentifier_like_re():
     for name in ("a\u0301", "a\u200c", "\u65e5\u200c\u200d"):
         with pytest.raises(rurex.error, match="bad character in group name"):
             rurex.compile(f"(?P<{name}>x)")
+
+
+def test_multiline_error_puts_line_column_after_the_position():
+    # CPython: "{msg} at position {pos} (line L, column C)".
+    for pat in ("a\n(", "a\n[", "a\nb?*"):
+        with pytest.raises(rurex.error) as ours:
+            rurex.compile(pat)
+        with pytest.raises(stdre.error) as theirs:
+            stdre.compile(pat)
+        assert str(ours.value) == str(theirs.value)
+        assert (ours.value.lineno, ours.value.colno) == (
+            theirs.value.lineno,
+            theirs.value.colno,
+        )
+    # The same formatting for a template error.
+    with pytest.raises(rurex.error) as ours:
+        rurex.sub("(a)", "a\n\\q", "a")
+    with pytest.raises(stdre.error) as theirs:
+        stdre.sub("(a)", "a\n\\q", "a")
+    assert str(ours.value) == str(theirs.value)
