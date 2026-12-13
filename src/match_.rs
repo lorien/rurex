@@ -204,6 +204,10 @@ impl Match {
             }
             Err(PyIndexError::new_err("no such group"))
         } else {
+            // `re` looks a non-int group up in `groupindex`, a dict: an
+            // unhashable argument leaks the lookup's `TypeError` before
+            // the missing key becomes `IndexError: no such group`.
+            item.hash()?;
             Err(PyIndexError::new_err("no such group"))
         }
     }

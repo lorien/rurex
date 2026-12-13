@@ -1,0 +1,28 @@
+## Report on task: Unhashable group argument raises IndexError instead of re's TypeError (issue 80)
+
+### Done
+
+- `Match::resolve` (`src/match_.rs`) now hashes a group argument that is
+  neither an int nor a `str` before reporting `IndexError: no such
+  group`. `re` resolves such an argument in `groupindex`, a dict, so an
+  unhashable one (`{}`, `[]`, `bytearray`) leaks the lookup's
+  `TypeError: unhashable type: ...` first; a hashable unknown one
+  (`b"w"`, `1.5`, `(1,)`) still gives `IndexError`.
+- New test `test_unhashable_group_argument_raises_type_error_like_re` in
+  `tests/test_match.py` covers `group`, `start`, `end`, `span` and
+  `m[...]` for three unhashable values, compares the message with `re`,
+  and pins the hashable-unknown case as `IndexError`.
+
+### Docs checked
+
+- `spec/docs/api.md` "Match objects" (`group(*groups)`,
+  `__getitem__(n)`, `start/end/span(group=0)`) — it describes accepted
+  arguments and does not claim a hashable requirement; the change only
+  aligns the error type with `re`. Searched with
+  `rg -n "unhashable|no such group" spec/docs README.md`: no claim to
+  update.
+- `make docs-check` passes.
+
+### Future-task notes
+
+- No open item remains for this issue.
