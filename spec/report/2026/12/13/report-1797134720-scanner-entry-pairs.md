@@ -6,13 +6,18 @@
   Rust tuple: it iterates the entry and takes its two items, as `re`
   does with `phrase, action = item`. A list pair, a 2-item generator or
   any other pair works.
+- The entry is read lazily, at most three items, exactly like CPython's
+  unpack: an unbounded iterator raises `too many values` instead of
+  hanging, and an exception raised by the entry's iterator propagates
+  unchanged (it is not turned into the generic TypeError).
 - A wrong-length entry raises CPython's unpack errors
   (`ValueError: not enough values to unpack (expected 2, got N)` /
-  `too many values to unpack (expected 2)`) instead of the generic
-  TypeError.
-- New test `test_scanner_lexicon_entries_unpack_like_re` in
-  `tests/test_zero_width.py` compares list-pair lexicons with `re` and
-  checks the `ValueError` for one- and three-item entries.
+  `too many values to unpack (expected 2)`).
+- New tests in `tests/test_zero_width.py`:
+  `test_scanner_lexicon_entries_unpack_like_re` compares list-pair
+  lexicons with `re` and checks the `ValueError` for one- and
+  three-item entries; `test_scanner_entry_errors_are_not_masked` checks
+  the unbounded iterator and a raising iterator against `re`.
 
 ### Docs checked
 
@@ -24,8 +29,11 @@
 
 ### Future-task notes
 
-- Remaining differences from `re` for malformed entries: a non-iterable
-  entry gives rurex's TypeError ("lexicon must be a sequence of
-  (pattern, action) pairs") where `re` says "cannot unpack non-iterable
-  X object", and a non-`str` phrase is rejected where `re` formats it
-  with `%s`. Neither is covered by this issue.
+- Deliberate superset: rurex materializes an entry, so a 2-item
+  generator or a 2-key dict is accepted; `re` keeps the lexicon object
+  and fails at scan time (`'generator' object is not subscriptable`,
+  `KeyError: 1`). The same superset is recorded in
+  `report-1797134152-scanner-lexicon-sequence.md`.
+- A non-`str` phrase is rejected with rurex's TypeError; `re` builds the
+  compound pattern with `"(%s)" % phrase`, which accepts a bytes phrase
+  (as the text `b'a'`) and raises for an int.

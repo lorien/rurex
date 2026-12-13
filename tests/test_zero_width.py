@@ -97,6 +97,27 @@ def test_scanner_lexicon_entries_unpack_like_re():
             re.Scanner(bad)
 
 
+def test_scanner_entry_errors_are_not_masked():
+    import itertools
+
+    # An unbounded entry iterator must not hang: CPython's unpack reads
+    # three items and raises.
+    for module in (rurex, re):
+        with pytest.raises(ValueError, match="too many values"):
+            module.Scanner([itertools.count()])
+
+    class Boom:
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            raise RuntimeError("boom")
+
+    for module in (rurex, re):
+        with pytest.raises(RuntimeError, match="boom"):
+            module.Scanner([Boom()])
+
+
 def test_scanner_empty_lexicon_is_accepted_where_re_raises():
     # api.md, "Scanner objects": an empty lexicon is a valid empty
     # sequence of (pattern, action) pairs here; CPython builds a

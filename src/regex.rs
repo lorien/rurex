@@ -3543,11 +3543,17 @@ impl Scanner {
             // is a pair, not only a tuple.
             let pair_err =
                 || PyTypeError::new_err("lexicon must be a sequence of (pattern, action) pairs");
-            let items = entry
-                .try_iter()
-                .map_err(|_| pair_err())?
-                .collect::<PyResult<Vec<_>>>()
-                .map_err(|_| pair_err())?;
+            // Unpack like CPython: read at most three items, so an
+            // unbounded iterator ends in `too many values` instead of
+            // hanging, and an iterator's own exception propagates.
+            let mut iter = entry.try_iter().map_err(|_| pair_err())?;
+            let mut items: Vec<Bound<'py, PyAny>> = Vec::with_capacity(3);
+            while items.len() < 3 {
+                match iter.next() {
+                    Some(item) => items.push(item?),
+                    None => break,
+                }
+            }
             // Wrong arity reads like CPython's unpack error.
             match items.len() {
                 2 => {}
