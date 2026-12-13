@@ -5,8 +5,8 @@
 - Corrected the `FindIter::step` doc comment (`src/regex.rs`): a step
   scans with the GIL held, because `per_step` runs the closure directly
   on every build and a step normally ends just past the previous match,
-  so the handoff could not be paid back. Whole-window scans (`search`,
-  `fullmatch`, `findall`) still release it through `maybe_detach`.
+  so the handoff could not be paid back. Whole-window scans still
+  release it through `maybe_detach`.
 - The claim was the last place stating the per-step release;
   `spec/docs/api.md:136` was already corrected by #67 and now agrees
   with the code, so no document changed.
