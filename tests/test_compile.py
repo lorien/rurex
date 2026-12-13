@@ -186,3 +186,18 @@ def test_swap_greed_inline_flag():
     assert rurex.search(r"(?U)a+", "aaa").span() == (0, 1)
     # Swapped twice: lazy-then-greedy becomes plain greedy again.
     assert rurex.search(r"(?U)a+?", "aaa").span() == (0, 3)
+
+
+def test_surrogate_pattern_reports_invalid_str_pattern():
+    # A lone surrogate in a pattern is rejected by design, but the object
+    # is a str: say the str pattern is invalid, not that it is not a str.
+    for call in (
+        lambda: rurex.compile("\ud800a"),
+        lambda: rurex.Pattern("\ud800a"),
+        lambda: rurex.search("\ud800a", "a"),
+    ):
+        with pytest.raises(TypeError, match="invalid str pattern"):
+            call()
+    # A non-str/bytes pattern keeps the type message.
+    with pytest.raises(TypeError, match="pattern must be str or bytes"):
+        rurex.compile(42)

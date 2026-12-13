@@ -1196,8 +1196,13 @@ impl Regex {
         flags: u32,
     ) -> PyResult<(Self, Possessives)> {
         let py = pattern.py();
-        let (pat, bytes_mode) = if let Ok(s) = pattern.extract::<&str>() {
-            (Pattern::Text(s.to_owned()), false)
+        let (pat, bytes_mode) = if let Ok(s) = pattern.cast::<PyString>() {
+            // A str that is not valid UTF-8 (a lone surrogate) is rejected
+            // by design; say that, not that it is not a str.
+            let text = s
+                .to_str()
+                .map_err(|_| PyTypeError::new_err("invalid str pattern"))?;
+            (Pattern::Text(text.to_owned()), false)
         } else if let Ok(b) = pattern.extract::<&[u8]>() {
             (Pattern::Bytes(b.to_vec()), true)
         } else {
