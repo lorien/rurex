@@ -13,24 +13,29 @@
 - New test `test_group_names_follow_isidentifier_like_re` in
   `tests/test_error_parity.py` compares the reject cases with `re`.
 - `spec/docs/api.md` "Semantic differences from `re`" now records the
-  remaining limit: the engine's capture names are ASCII, so a non-ASCII
-  identifier name that `re` accepts (`(?P<á>a)`) is still rejected.
+  remaining limit: the engine's capture-name characters are narrower
+  than `str.isidentifier()`, so a name with a combining mark, ZWNJ or
+  ZWJ is still rejected.
 
 ### Docs checked
 
-- `spec/docs/api.md:362-366` (new bullet) and
+- `spec/docs/api.md:364-367` (new bullet) and
   `spec/docs/architecture.md:35` ("group names are checked against
   `re`'s rules") — the latter is true for what the engine can express;
-  the new bullet states the ASCII limit. Searched with
+  the new bullet states the narrower engine character set. Searched with
   `rg -n "group name" spec/docs`.
 - `make docs-check` passes.
 
 ### Future-task notes
 
-- `[open]` Accepting non-ASCII group names that `re` accepts needs the
-  engine's capture names to be rewritten to ASCII placeholders of the
-  same byte length and mapped back (the `names` table, `groupindex`,
-  `Match.group(name)` and template `\g<name>` all read it). That is a
-  compile-path design change, tracked in a new issue.
-- `conditional_check`'s `is_python_identifier` still uses the old
-  `is_alphabetic` approximation for `(?(name)...)`.
+- `[open]` Names holding XID_Continue characters that Rust does not call
+  alphanumeric (combining marks, ZWNJ/ZWJ, U+00B7) are rejected by the
+  engine; accepting them would need the engine's capture names rewritten
+  and mapped back (the `names` table, `groupindex`, `Match.group(name)`
+  and template `\g<name>` all read it). A compile-path design change.
+- `[open]` `src/error.rs`'s own `is_identifier` (for `(?P=name)`
+  references) still uses the old `is_alphabetic` approximation;
+  `(?P=a²)` says `unknown group name` where `re` says `bad character in
+  group name`.
+- `[open]` `conditional_check`'s `is_python_identifier` has the same
+  approximation for `(?(name)...)`.

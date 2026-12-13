@@ -185,9 +185,9 @@ def test_group_names_follow_isidentifier_like_re():
         with pytest.raises(stdre.error) as theirs:
             stdre.compile(pat)
         assert str(ours.value) == str(theirs.value)
-    # ...but the engine's capture names are ASCII, so a name re accepts
-    # because it is a Unicode identifier still cannot compile (api.md,
-    # "Semantic differences from re").
+    # ...but the engine's capture-name characters are narrower than
+    # isidentifier(): marks and join controls are rejected, though re
+    # accepts them (api.md, "Semantic differences from re").
     for name in ("a\u0301", "a\u200c", "\u65e5\u200c\u200d"):
         with pytest.raises(rurex.error, match="bad character in group name"):
             rurex.compile(f"(?P<{name}>x)")
