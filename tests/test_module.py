@@ -107,7 +107,8 @@ def test_escape_bytes_differential():
 
 
 def test_escape_type_error():
-    with pytest.raises(TypeError, match="str or bytes"):
+    # Same wording and type as re:escape.
+    with pytest.raises(TypeError, match="need a bytes-like object"):
         rurex.escape(42)
 
 
@@ -161,13 +162,30 @@ def test_regexflag_enum():
 
 
 def test_escape_keeps_a_lone_surrogate_and_reads_bytes_like():
-    # re.escape is a per-character translate, so a lone surrogate stays.
-    for text in ("a.b\ud800", "a\ud800b", "\ud800", "x\ud800.y"):
-        assert rurex.escape(text) == re.escape(text)
-    # A bytes-like argument is read as bytes, as re does.
+    # re.escape is a per-character translate, so a lone surrogate stays
+    # as its code point (no replacement character anywhere).
+    for text in (
+        "a.b\ud800", "a\ud800b", "\ud800", "x\ud800.y",
+        "\ud800\udfff", ".\udfff\ud800.",
+    ):
+        got = rurex.escape(text)
+        assert got == re.escape(text)
+        assert "\ufffd" not in got
+        assert len(got) == len(text) + sum(
+            text.count(c) for c in "()[]{}?*+-|^$\\.&~# \t\n\r\x0b\x0c"
+        )
+    # Adjacent high and low surrogates stay two code points.
+    pair = "\ud800\udfff"
+    assert rurex.escape(pair) == pair and len(rurex.escape(pair)) == 2
+    # A bytes-like argument is read as bytes, as re does; a non-contiguous
+    # view is refused like re.
     import array
 
     for obj in (bytearray(b"a.b"), memoryview(b"a.b"), array.array("B", b"a.b")):
         assert rurex.escape(obj) == re.escape(obj) == b"a\\.b"
-    with pytest.raises(TypeError):
-        rurex.escape(42)
+    for bad in (42, None, memoryview(b"abcdef")[::2]):
+        with pytest.raises(TypeError) as ours:
+            rurex.escape(bad)
+        with pytest.raises(TypeError) as theirs:
+            re.escape(bad)
+        assert str(ours.value) == str(theirs.value)

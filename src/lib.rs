@@ -206,18 +206,39 @@ fn escape<'py>(py: Python<'py>, pattern: &Bound<'py, PyAny>) -> PyResult<Bound<'
         let escaped = escape_bytes(&crate::regex::str_surrogatepass(s)?);
         return Ok(crate::regex::decode_surrogatepass(py, &escaped)?.into_any());
     }
-    if let Ok(b) = pattern.cast::<PyBytes>() {
+    if let Ok(b) = pattern.cast_exact::<PyBytes>() {
         return Ok(PyBytes::new(py, &escape_bytes(b.as_bytes())).into_any());
     }
-    // Any other bytes-like object is read as bytes, as `re.escape` does
-    // (it decodes it as latin-1 and returns `bytes`).
-    if let Ok(bytes) = crate::regex::bytes_like(py, pattern) {
-        return Ok(PyBytes::new(py, &escape_bytes(bytes.as_bytes())).into_any());
+    // Any other bytes-like object is read as bytes, as `re.escape` does:
+    // it runs `str(pattern, "latin1")`, which accepts a contiguous buffer
+    // only and reports the same TypeError otherwise.
+    let type_name = pattern
+        .get_type()
+        .name()
+        .map_or_else(|_| "?".to_string(), |n| n.to_string());
+    let bad = || {
+        PyTypeError::new_err(format!(
+            "decoding to str: need a bytes-like object, {type_name} found"
+        ))
+    };
+    let view = py
+        .import("builtins")?
+        .getattr("memoryview")?
+        .call1((pattern,))
+        .map_err(|err| match err.traceback(py) {
+            // An exception from the object's own `__buffer__` propagates.
+            Some(_) => err,
+            None => bad(),
+        })?;
+    if !view.getattr("c_contiguous")?.is_truthy()? {
+        return Err(bad());
     }
-    Err(PyTypeError::new_err(format!(
-        "escape() argument must be str or bytes, not {}",
-        pattern.get_type()
-    )))
+    let bytes = view
+        .call_method0("tobytes")
+        .map_err(|_| bad())?
+        .cast_into::<PyBytes>()
+        .map_err(|_| bad())?;
+    Ok(PyBytes::new(py, &escape_bytes(bytes.as_bytes())).into_any())
 }
 
 /// Prefix a backslash to every regex metacharacter, mirroring
