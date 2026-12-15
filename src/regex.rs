@@ -135,6 +135,25 @@ pub(crate) fn decode_surrogatepass<'py>(
         .map_err(PyErr::from)
 }
 
+/// Template bytes as valid UTF-8 for mapping a byte offset to a
+/// character position: a surrogate is three bytes (ED A0..BF xx) but one
+/// character in `re`'s positions, so a same-length U+FFFD stand-in
+/// replaces each one (`String::from_utf8_lossy` would make three
+/// characters of it and shift every later position).
+pub(crate) fn template_text_for_positions(template_bytes: &[u8]) -> String {
+    let mut bytes = template_bytes.to_vec();
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if bytes[i] == 0xED && bytes[i + 1] >= 0xA0 {
+            bytes[i..i + 3].copy_from_slice(&[0xEF, 0xBF, 0xBD]);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    String::from_utf8(bytes).expect("a str's surrogate-pass UTF-8 is valid")
+}
+
 /// The "surrogate-pass" UTF-8 of a `str`: its plain UTF-8 when that
 /// exists (borrowed), else, for a string with lone surrogates, a copy
 /// with each surrogate as its own three-byte sequence.
@@ -3249,20 +3268,7 @@ fn template_error(
         let (l, c) = error::line_col_bytes(template_bytes, e.pos);
         (Some(e.pos), Some(l), Some(c))
     } else {
-        // A surrogate is three bytes (ED A0..BF xx) but one character
-        // in `re`'s positions; a same-length stand-in makes the bytes
-        // valid UTF-8 so offsets still map to characters.
-        let mut bytes = template_bytes.to_vec();
-        let mut i = 0;
-        while i + 2 < bytes.len() {
-            if bytes[i] == 0xED && bytes[i + 1] >= 0xA0 {
-                bytes[i..i + 3].copy_from_slice(&[0xEF, 0xBF, 0xBD]);
-                i += 3;
-            } else {
-                i += 1;
-            }
-        }
-        let text = String::from_utf8(bytes).expect("a str's surrogate-pass UTF-8 is valid");
+        let text = template_text_for_positions(template_bytes);
         let p = error::byte_offset_to_char(&text, e.pos);
         let (l, c) = error::line_col_text(&text, p);
         (Some(p), Some(l), Some(c))

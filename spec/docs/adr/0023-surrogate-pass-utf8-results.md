@@ -63,5 +63,4 @@ no longer goes through `from_utf8`; ASCII `sub` is unchanged.
 - **`String::from_utf8_lossy` to map an error's byte offset to a
   character position.** It turns the three bytes of a surrogate into
   three replacement characters, so a position after a surrogate is
-  shifted by two, where `re` counts one character. (`Match.expand`
-  still uses it in `match_.rs`.)
+  shifted by two, where `re` counts one character.

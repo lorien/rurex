@@ -495,3 +495,15 @@ def test_expand_keeps_a_lone_surrogate_in_a_group_or_template():
     # Adjacent high and low surrogates stay two code points.
     got = rurex.match("(.*)", "\ud800\udfff").expand(r"\1")
     assert got == "\ud800\udfff" and len(got) == 2
+    # A template error after a surrogate reports the character position,
+    # as re does (a surrogate is one character, not three bytes).
+    for tpl in ("\ud800\\g<9>", "a\ud800b\\q", "\ud800\udfff\\g<9>"):
+        with pytest.raises(rurex.error) as ours:
+            rurex.match("(a)", "a").expand(tpl)
+        with pytest.raises(stdre.error) as theirs:
+            stdre.match("(a)", "a").expand(tpl)
+        assert str(ours.value) == str(theirs.value), tpl
+        assert (ours.value.pos, ours.value.pattern) == (
+            theirs.value.pos,
+            theirs.value.pattern,
+        ), tpl

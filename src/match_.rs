@@ -589,7 +589,9 @@ impl Match {
             let (l, c) = error::line_col_bytes(template_bytes, e.pos);
             (Some(e.pos), Some(l), Some(c))
         } else {
-            let text = String::from_utf8_lossy(template_bytes).into_owned();
+            // Same mapping as `regex::template_error`: a lone surrogate
+            // counts as one character, not three.
+            let text = crate::regex::template_text_for_positions(template_bytes);
             let p = error::byte_offset_to_char(&text, e.pos);
             let (l, c) = error::line_col_text(&text, p);
             (Some(p), Some(l), Some(c))
