@@ -621,7 +621,7 @@ pub(crate) fn validate_pattern(
         // position-less error.
         let (msg, offset) = match &err {
             regex_syntax::Error::Parse(e) => {
-                match error::cppythonize_ast(e.kind(), e.span(), text) {
+                match error::cppythonize_ast(e.kind(), e.span(), text, bytes_mode) {
                     Some((msg, at)) => (msg, Some(at)),
                     None => (e.kind().to_string(), Some(e.span().start.offset)),
                 }

@@ -339,3 +339,18 @@ def test_unknown_escapes_report_bad_escape_like_re():
             theirs.value.pos,
             theirs.value.pattern,
         )
+
+
+def test_incomplete_hex_escape_quotes_the_escape_written():
+    # CPython quotes the escape as written, at the backslash; a bytes
+    # pattern only has \x, so \u/\U/\N are unknown there.
+    for pat in (
+        r"[\x1]", r"[\u12]", r"[\U1234567]", r"[\xzz]", r"[\x]", r"[\u]",
+        r"[\U]", r"[\xF]", r"a[\x1]b", r"\xzz", b"[\\x1]", b"[\\u12]",
+        b"[\\U1234]", b"[\\N{x}]",
+    ):
+        with pytest.raises(rurex.error) as ours:
+            rurex.compile(pat)
+        with pytest.raises(stdre.error) as theirs:
+            stdre.compile(pat)
+        assert str(ours.value) == str(theirs.value), pat

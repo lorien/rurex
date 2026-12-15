@@ -116,6 +116,7 @@ pub(crate) fn cppythonize_ast(
     kind: &regex_syntax::ast::ErrorKind,
     span: &regex_syntax::ast::Span,
     pattern: &str,
+    bytes_mode: bool,
 ) -> Option<(String, usize)> {
     use regex_syntax::ast::ErrorKind as K;
     let at = span.start.offset;
@@ -156,10 +157,19 @@ pub(crate) fn cppythonize_ast(
             }
         }
         K::EscapeHexInvalidDigit | K::EscapeHexInvalid => {
-            // CPython: `\x` not followed by two hex digits is
-            // "incomplete escape \x" at the backslash.
-            let bs = pattern[..at.min(pattern.len())].rfind('\\').unwrap_or(at);
-            Some(("incomplete escape \\x".to_string(), bs))
+            let bs = escape_start(pattern, at);
+            // In a bytes pattern only `\x` is a hex escape, so `\u`, `\U`
+            // and `\N` are simply unknown there.
+            if bytes_mode && !pattern[(bs + 1).min(pattern.len())..].starts_with('x') {
+                let letter = pattern[(bs + 1).min(pattern.len())..].chars().next();
+                return Some(match letter {
+                    Some(c) => (format!("bad escape \\{c}"), bs),
+                    None => ("bad escape (end of pattern)".to_string(), bs),
+                });
+            }
+            // CPython quotes the escape as written (`\x1`, `\u12`,
+            // `\U1234567`) at the backslash.
+            Some(incomplete_escape(pattern, at))
         }
         K::GroupUnclosed => {
             if rest.starts_with("(?") && rest.len() == 2 {
@@ -179,6 +189,37 @@ pub(crate) fn cppythonize_ast(
         }
         _ => None,
     }
+}
+
+/// `incomplete escape \X…`: the escape as written, from the backslash
+/// that starts it, with the hex digits that are there (CPython stops at
+/// the first non-hex character or at the escape's digit count).
+fn incomplete_escape(pattern: &str, at: usize) -> (String, usize) {
+    let bs = escape_start(pattern, at);
+    let mut msg = String::from("incomplete escape \\");
+    let rest = &pattern[(bs + 1).min(pattern.len())..];
+    let mut chars = rest.chars();
+    if let Some(kind) = chars.next() {
+        msg.push(kind);
+        let want = match kind {
+            'x' => 2,
+            'u' => 4,
+            'U' => 8,
+            _ => 0,
+        };
+        for c in chars.take(want) {
+            if !c.is_ascii_hexdigit() {
+                break;
+            }
+            msg.push(c);
+        }
+    }
+    (msg, bs)
+}
+
+/// The backslash that starts the escape ending at `at`.
+fn escape_start(pattern: &str, at: usize) -> usize {
+    pattern[..at.min(pattern.len())].rfind('\\').unwrap_or(at)
 }
 
 /// `bad character range a-b`: CPython points at the first range item
