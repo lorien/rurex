@@ -476,16 +476,13 @@ impl Match {
                 std::borrow::Cow::Owned(crate::regex::bytes_like(py, template)?.as_bytes().to_vec())
             }
         } else {
-            std::borrow::Cow::Borrowed(
-                template
-                    .cast::<PyString>()
-                    .map_err(|_| {
-                        PyTypeError::new_err("cannot use a bytes template on a str match")
-                    })?
-                    .to_str()
-                    .map_err(|_| PyTypeError::new_err("invalid template"))?
-                    .as_bytes(),
-            )
+            // A template holding a lone surrogate is read through its
+            // surrogate-pass bytes (ADR-0023); `to_str()` alone would
+            // reject it as "invalid template".
+            let text = template
+                .cast::<PyString>()
+                .map_err(|_| PyTypeError::new_err("cannot use a bytes template on a str match"))?;
+            crate::regex::str_surrogatepass(text)?
         };
         let template_bytes = template_bytes.as_ref();
         let parsed = self
@@ -515,12 +512,11 @@ impl Match {
                                 value.cast::<PyBytes>().expect("bytes piece").as_bytes(),
                             );
                         } else {
-                            let s = value
-                                .cast::<PyString>()
-                                .expect("str piece")
-                                .to_str()
-                                .map_err(|_| PyTypeError::new_err("invalid piece"))?;
-                            out.extend_from_slice(s.as_bytes());
+                            let s = value.cast::<PyString>().expect("str piece").clone();
+                            // A captured group may hold a lone surrogate;
+                            // keep it as its surrogate-pass bytes rather
+                            // than failing with "invalid piece".
+                            out.extend_from_slice(&crate::regex::str_surrogatepass(&s)?);
                         }
                     }
                 }
@@ -529,7 +525,9 @@ impl Match {
         Ok(if self.bytes_mode {
             PyBytes::new(py, &out).into_any()
         } else {
-            PyString::new(py, &String::from_utf8_lossy(&out)).into_any()
+            // `decode_surrogatepass`, not `PyString::new`: the result can
+            // hold lone surrogates (a captured one, or from the template).
+            crate::regex::decode_surrogatepass(py, &out)?.into_any()
         })
     }
 

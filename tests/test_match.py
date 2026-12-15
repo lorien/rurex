@@ -474,3 +474,24 @@ def test_match_not_picklable_like_re():
 def test_finditer_is_own_iterator():
     it = rurex.compile(r"\d").finditer("12")
     assert iter(it) is it
+
+
+def test_expand_keeps_a_lone_surrogate_in_a_group_or_template():
+    # Both the captured text and the template may hold a lone surrogate;
+    # re joins the pieces, so the surrogate survives.
+    cases = [
+        ("(.*)", "\ud800", r"\1"),
+        ("(.*)", "\ud800", "x\\1y"),
+        ("(.*)", "\ud800", r"\g<0>"),
+        ("(.*)", "a\ud800b", r"<\1>"),
+        ("(.*)", "\ud800\udfff", r"\1"),
+        ("(.)", "\ud800", r"\1\1"),
+        ("(.*)", "a", "x\ud800"),
+    ]
+    for pat, hay, tpl in cases:
+        got = rurex.match(pat, hay).expand(tpl)
+        assert got == stdre.match(pat, hay).expand(tpl), (pat, hay, tpl)
+        assert "\ufffd" not in got
+    # Adjacent high and low surrogates stay two code points.
+    got = rurex.match("(.*)", "\ud800\udfff").expand(r"\1")
+    assert got == "\ud800\udfff" and len(got) == 2
