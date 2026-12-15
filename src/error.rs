@@ -168,8 +168,15 @@ pub(crate) fn cppythonize_ast(
                 });
             }
             // CPython quotes the escape as written (`\x1`, `\u12`,
-            // `\U1234567`) at the backslash.
-            Some(incomplete_escape(pattern, at))
+            // `\U1234567`) at the backslash. Too few digits is
+            // "incomplete escape"; a complete but invalid code point
+            // (`\U00110000`) is "bad escape".
+            let written = escape_written(pattern, bs);
+            let verb = match kind {
+                K::EscapeHexInvalidDigit => "incomplete escape",
+                _ => "bad escape",
+            };
+            Some((format!("{verb} {written}"), bs))
         }
         K::GroupUnclosed => {
             if rest.starts_with("(?") && rest.len() == 2 {
@@ -194,13 +201,12 @@ pub(crate) fn cppythonize_ast(
 /// `incomplete escape \X…`: the escape as written, from the backslash
 /// that starts it, with the hex digits that are there (CPython stops at
 /// the first non-hex character or at the escape's digit count).
-fn incomplete_escape(pattern: &str, at: usize) -> (String, usize) {
-    let bs = escape_start(pattern, at);
-    let mut msg = String::from("incomplete escape \\");
+fn escape_written(pattern: &str, bs: usize) -> String {
+    let mut out = String::from("\\");
     let rest = &pattern[(bs + 1).min(pattern.len())..];
     let mut chars = rest.chars();
     if let Some(kind) = chars.next() {
-        msg.push(kind);
+        out.push(kind);
         let want = match kind {
             'x' => 2,
             'u' => 4,
@@ -211,10 +217,10 @@ fn incomplete_escape(pattern: &str, at: usize) -> (String, usize) {
             if !c.is_ascii_hexdigit() {
                 break;
             }
-            msg.push(c);
+            out.push(c);
         }
     }
-    (msg, bs)
+    out
 }
 
 /// The backslash that starts the escape ending at `at`.
