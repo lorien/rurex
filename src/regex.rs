@@ -116,7 +116,10 @@ fn text_result<'py>(py: Python<'py>, s: &str, mapped: bool) -> PyResult<Bound<'p
 /// three-byte sequence) into a `str`, one code point at a time: unlike a
 /// UTF-16 round trip, an adjacent high and low surrogate stay two code
 /// points. On valid UTF-8 this costs the same as `PyString::new`.
-fn decode_surrogatepass<'py>(py: Python<'py>, bytes: &[u8]) -> PyResult<Bound<'py, PyString>> {
+pub(crate) fn decode_surrogatepass<'py>(
+    py: Python<'py>,
+    bytes: &[u8],
+) -> PyResult<Bound<'py, PyString>> {
     let ptr = unsafe {
         pyo3::ffi::PyUnicode_DecodeUTF8(
             bytes.as_ptr() as *const std::os::raw::c_char,
@@ -135,7 +138,7 @@ fn decode_surrogatepass<'py>(py: Python<'py>, bytes: &[u8]) -> PyResult<Bound<'p
 /// The "surrogate-pass" UTF-8 of a `str`: its plain UTF-8 when that
 /// exists (borrowed), else, for a string with lone surrogates, a copy
 /// with each surrogate as its own three-byte sequence.
-fn str_surrogatepass<'a>(s: &'a Bound<'_, PyString>) -> PyResult<Cow<'a, [u8]>> {
+pub(crate) fn str_surrogatepass<'a>(s: &'a Bound<'_, PyString>) -> PyResult<Cow<'a, [u8]>> {
     match s.to_str() {
         Ok(v) => Ok(Cow::Borrowed(v.as_bytes())),
         Err(_) => {

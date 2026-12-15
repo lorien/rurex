@@ -158,3 +158,16 @@ def test_regexflag_enum():
     assert rurex.compile("a", rurex.I).flags == 34
     assert rurex.compile("a", stdre.IGNORECASE).flags == 34
     assert stdre.compile("a", rurex.I).flags == 34
+
+
+def test_escape_keeps_a_lone_surrogate_and_reads_bytes_like():
+    # re.escape is a per-character translate, so a lone surrogate stays.
+    for text in ("a.b\ud800", "a\ud800b", "\ud800", "x\ud800.y"):
+        assert rurex.escape(text) == re.escape(text)
+    # A bytes-like argument is read as bytes, as re does.
+    import array
+
+    for obj in (bytearray(b"a.b"), memoryview(b"a.b"), array.array("B", b"a.b")):
+        assert rurex.escape(obj) == re.escape(obj) == b"a\\.b"
+    with pytest.raises(TypeError):
+        rurex.escape(42)
