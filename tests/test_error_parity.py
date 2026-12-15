@@ -236,3 +236,52 @@ def test_min_repeat_greater_than_max_repeat_matches_re():
             theirs.value.lineno,
             theirs.value.colno,
         )
+
+
+def test_pos_endpos_overflow_uses_cpython_ssize_message():
+    # re converts pos/endpos with PyNumber_AsSsize_t, so the message says
+    # ssize_t on every method that takes a window.
+    for call in (
+        lambda m: m.compile("a").search("a", 2**63),
+        lambda m: m.compile("a").search("a", 0, 2**63),
+        lambda m: m.compile("a").search("a", -(2**63) - 1),
+        lambda m: m.compile("a").findall("a", 2**63),
+        lambda m: m.compile("a").finditer("a", 2**63),
+        lambda m: m.compile("a").scanner("a", 2**63),
+        lambda m: m.compile("a").fullmatch("a", 2**63),
+        lambda m: m.compile("a").prefixmatch("a", 2**63),
+        lambda m: m.compile("a").count("a", 2**63),
+    ):
+        with pytest.raises(OverflowError) as ours:
+            call(rurex)
+        assert "C ssize_t" in str(ours.value)
+    # re's own wording, where the interpreter has the method.
+    with pytest.raises(OverflowError) as theirs:
+        stdre.compile("a").search("a", 2**63)
+    with pytest.raises(OverflowError) as ours:
+        rurex.compile("a").search("a", 2**63)
+    assert str(ours.value) == str(theirs.value)
+    # A non-index argument keeps the TypeError, and in-range values the
+    # same windows.
+    with pytest.raises(TypeError):
+        rurex.compile("a").search("a", 1.0)
+    assert rurex.compile("b").search("abc", 0, 99).span() == (1, 2)
+
+
+def test_window_signatures_still_show_their_defaults():
+    # The pos/endpos arguments are extracted through a custom type whose
+    # default is not a literal; the text signature must still read like re.
+    import inspect
+
+    for name in (
+        "search",
+        "match",
+        "prefixmatch",
+        "fullmatch",
+        "findall",
+        "finditer",
+        "scanner",
+        "count",
+    ):
+        sig = inspect.signature(getattr(rurex.compile("a"), name))
+        assert str(sig).endswith("(string, pos=0, endpos=None)"), (name, sig)
