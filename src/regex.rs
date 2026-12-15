@@ -283,7 +283,7 @@ fn text_window(
     );
     let far = rel_end.map_or(rel_pos, |e| rel_pos.max(e));
     let mut pb = if rel_pos == 0 { Some(0) } else { None };
-    // `endpos = WindowIdx(0)` is the one bound the walk below cannot discover,
+    // `endpos = 0` is the one bound the walk below cannot discover,
     // because the walk is skipped when nothing is farther than 0.
     let mut eb = if rel_end == Some(0) { 0 } else { s.len() };
     let mut seen = 0;
@@ -509,46 +509,40 @@ fn advance_after(spans: &[Option<(usize, usize)>], scan: &mut usize) -> Option<u
     }
 }
 
-/// A Python `pos` argument as a window start: `re` reads it as a
-/// `Py_ssize_t` (so a larger int is an `OverflowError`) and treats a
-/// negative one as 0.
-/// A `pos`/`endpos` argument: a C `Py_ssize_t`, read with CPython's own
-/// overflow message.
+/// A `pos`/`endpos` argument: a C `Py_ssize_t`, converted exactly as
+/// `re` converts it (`PyNumber_Index`, then `PyLong_AsSsize_t`).
 ///
-/// `re` converts these with `PyNumber_AsSsize_t`, so an int beyond
-/// `Py_ssize_t` raises `OverflowError: Python int too large to convert
-/// to C ssize_t`. PyO3's `isize` extraction goes through `long`, whose
-/// message says "C long"; this keeps CPython's wording (and everything
-/// else about the conversion, including the `TypeError` for a
-/// non-index argument).
+/// PyO3's `isize` extraction goes through `long`, so an int beyond
+/// `Py_ssize_t` would say "C long"; CPython's own conversion says
+/// `Python int too large to convert to C ssize_t`, and an object whose
+/// `__index__` raises keeps its own error.
 pub(crate) struct WindowIdx(pub isize);
 
 impl<'a, 'py> FromPyObject<'a, 'py> for WindowIdx {
     type Error = PyErr;
 
     fn extract(obj: pyo3::Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
-        match obj.to_owned().extract::<isize>() {
-            Ok(n) => Ok(WindowIdx(n)),
-            Err(err) => {
-                let py = obj.py();
-                if err.is_instance_of::<pyo3::exceptions::PyOverflowError>(py) {
-                    return Err(pyo3::exceptions::PyOverflowError::new_err(
-                        "Python int too large to convert to C ssize_t",
-                    ));
-                }
-                Err(err)
-            }
+        let py = obj.py();
+        // SAFETY: `PyNumber_Index` returns a new reference or null; a
+        // null comes with a Python exception set.
+        let index =
+            unsafe { Bound::from_owned_ptr_or_err(py, pyo3::ffi::PyNumber_Index(obj.as_ptr()))? };
+        // SAFETY: `index` is a Python int; a failure is signalled by -1
+        // with an exception set, which `PyErr::occurred` reports.
+        let value = unsafe { pyo3::ffi::PyLong_AsSsize_t(index.as_ptr()) };
+        if value == -1 && PyErr::occurred(py) {
+            return Err(PyErr::fetch(py));
         }
+        Ok(WindowIdx(value))
     }
 }
 
+/// A `pos` argument as a window start: `re` treats a negative one as 0.
 fn window_start(pos: isize) -> usize {
     pos.max(0) as usize
 }
 
-/// A Python `endpos` argument as a window end: `re` reads it as a
-/// `Py_ssize_t` (so a larger int is an `OverflowError`) and treats a
-/// negative one as 0.
+/// An `endpos` argument as a window end: `re` treats a negative one as 0.
 fn window_end(endpos: Option<isize>) -> Option<usize> {
     endpos.map(|e| e.max(0) as usize)
 }
@@ -2206,7 +2200,7 @@ impl Regex {
     /// like `re.search`.
     #[pyo3(
         signature = (string, pos = WindowIdx(0), endpos = None),
-        text_signature = "(string, pos=0, endpos=None)"
+        text_signature = "($self, string, pos=0, endpos=None)"
     )]
     fn search<'py>(
         slf: PyRef<'_, Self>,
@@ -2230,7 +2224,7 @@ impl Regex {
     /// historic name — both expose the same behavior, like CPython.
     #[pyo3(
         signature = (string, pos = WindowIdx(0), endpos = None),
-        text_signature = "(string, pos=0, endpos=None)"
+        text_signature = "($self, string, pos=0, endpos=None)"
     )]
     fn prefixmatch<'py>(
         slf: PyRef<'_, Self>,
@@ -2254,7 +2248,7 @@ impl Regex {
     #[pyo3(
         name = "match",
         signature = (string, pos = WindowIdx(0), endpos = None),
-        text_signature = "(string, pos=0, endpos=None)"
+        text_signature = "($self, string, pos=0, endpos=None)"
     )]
     fn match_<'py>(
         slf: PyRef<'_, Self>,
@@ -2277,7 +2271,7 @@ impl Regex {
     /// like `re.Pattern.scanner` (`_sre.SRE_Scanner`).
     #[pyo3(
         signature = (string, pos = WindowIdx(0), endpos = None),
-        text_signature = "(string, pos=0, endpos=None)"
+        text_signature = "($self, string, pos=0, endpos=None)"
     )]
     fn scanner<'py>(
         slf: PyRef<'_, Self>,
@@ -2317,7 +2311,7 @@ impl Regex {
     /// The whole `[pos, endpos)` window must match.
     #[pyo3(
         signature = (string, pos = WindowIdx(0), endpos = None),
-        text_signature = "(string, pos=0, endpos=None)"
+        text_signature = "($self, string, pos=0, endpos=None)"
     )]
     fn fullmatch<'py>(
         slf: PyRef<'_, Self>,
@@ -2339,7 +2333,7 @@ impl Regex {
     /// A lazy iterator of matches over the `[pos, endpos)` window.
     #[pyo3(
         signature = (string, pos = WindowIdx(0), endpos = None),
-        text_signature = "(string, pos=0, endpos=None)"
+        text_signature = "($self, string, pos=0, endpos=None)"
     )]
     fn finditer<'py>(
         slf: PyRef<'_, Self>,
@@ -2369,7 +2363,7 @@ impl Regex {
     /// strings).
     #[pyo3(
         signature = (string, pos = WindowIdx(0), endpos = None),
-        text_signature = "(string, pos=0, endpos=None)"
+        text_signature = "($self, string, pos=0, endpos=None)"
     )]
     fn findall<'py>(
         slf: PyRef<'_, Self>,
@@ -2397,7 +2391,7 @@ impl Regex {
     /// left-to-right advancement, including CPython's zero-width rule.
     #[pyo3(
         signature = (string, pos = WindowIdx(0), endpos = None),
-        text_signature = "(string, pos=0, endpos=None)"
+        text_signature = "($self, string, pos=0, endpos=None)"
     )]
     fn count<'py>(
         slf: PyRef<'_, Self>,
