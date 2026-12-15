@@ -322,3 +322,20 @@ def test_window_signatures_still_show_their_defaults():
         ), name
         bound = inspect.signature(getattr(rurex.compile("a"), name))
         assert str(bound) == "(string, pos=0, endpos=None)", (name, bound)
+
+
+def test_unknown_escapes_report_bad_escape_like_re():
+    # CPython quotes the escape as written, at the backslash.
+    for pat in (
+        r"\q", r"a\q", r"[\q]", r"a[\q]b", r"\e", r"\h", r"\j", r"\y",
+        r"\c", r"\E", r"\Q", r"\K", r"\G", r"\R", r"\X", b"\\q", b"[\\q]",
+    ):
+        with pytest.raises(rurex.error) as ours:
+            rurex.compile(pat)
+        with pytest.raises(stdre.error) as theirs:
+            stdre.compile(pat)
+        assert str(ours.value) == str(theirs.value)
+        assert (ours.value.pos, ours.value.pattern) == (
+            theirs.value.pos,
+            theirs.value.pattern,
+        )

@@ -139,6 +139,11 @@ pub(crate) fn cppythonize_ast(
             // the '{' (the engine's span starts at it).
             Some(("min repeat greater than max repeat".to_string(), at + 1))
         }
+        K::EscapeUnrecognized => {
+            // CPython quotes the escape as written: `bad escape \q`.
+            let escape: String = pattern[at.min(pattern.len())..].chars().take(2).collect();
+            Some((format!("bad escape {escape}"), at))
+        }
         K::EscapeUnexpectedEof => {
             // A trailing `\x` (EOF before two hex digits) is
             // "incomplete escape \x"; a bare trailing backslash is
