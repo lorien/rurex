@@ -140,24 +140,55 @@ pub(crate) fn cppythonize_ast(
             // the '{' (the engine's span starts at it).
             Some(("min repeat greater than max repeat".to_string(), at + 1))
         }
+        K::UnicodeClassInvalid => {
+            // `\p` not followed by a property (`\p{`), but with more
+            // pattern after it (`\p\\`): CPython calls it a bad escape.
+            if dangling_backslash(pattern) {
+                return Some(("bad escape (end of pattern)".to_string(), pattern.len() - 1));
+            }
+            let bs = escape_start(pattern, at);
+            match pattern[(bs + 1).min(pattern.len())..].chars().next() {
+                Some(c) => Some((format!("bad escape \\{c}"), bs)),
+                None => Some(("bad escape (end of pattern)".to_string(), bs)),
+            }
+        }
         K::EscapeUnrecognized => {
+            if dangling_backslash(pattern) {
+                return Some(("bad escape (end of pattern)".to_string(), pattern.len() - 1));
+            }
             // CPython quotes the escape as written: `bad escape \q`.
             let escape: String = pattern[at.min(pattern.len())..].chars().take(2).collect();
             Some((format!("bad escape {escape}"), at))
         }
         K::EscapeUnexpectedEof => {
-            // A trailing `\x` (EOF before two hex digits) is
-            // "incomplete escape \x"; a bare trailing backslash is
-            // "bad escape (end of pattern)".
-            let head = &pattern[..at.min(pattern.len())];
-            if head.len() >= 2 && head.ends_with('x') && head[..head.len() - 1].ends_with('\\') {
-                Some(("incomplete escape \\x".to_string(), at - 2))
-            } else {
-                Some(("bad escape (end of pattern)".to_string(), at))
+            // A dangling final backslash wins over anything before it:
+            // "bad escape (end of pattern)" at that backslash.
+            if dangling_backslash(pattern) {
+                return Some(("bad escape (end of pattern)".to_string(), pattern.len() - 1));
+            }
+            // Otherwise the escape at the end is named as written: an
+            // incomplete hex escape (`\x1`, `\u12`, `\U1234567`) or an
+            // unknown one (`\p`, `\p{`).
+            let bs = escape_start(pattern, at);
+            match pattern[(bs + 1).min(pattern.len())..].chars().next() {
+                // A bytes pattern has only \x as a hex escape.
+                Some('x') => Some((
+                    format!("incomplete escape {}", escape_written(pattern, bs)),
+                    bs,
+                )),
+                Some('u' | 'U') if !bytes_mode => Some((
+                    format!("incomplete escape {}", escape_written(pattern, bs)),
+                    bs,
+                )),
+                Some(c) => Some((format!("bad escape \\{c}"), bs)),
+                None => Some(("bad escape (end of pattern)".to_string(), bs)),
             }
         }
         K::EscapeHexInvalidDigit | K::EscapeHexInvalid => {
             let bs = escape_start(pattern, at);
+            if dangling_backslash(pattern) {
+                return Some(("bad escape (end of pattern)".to_string(), pattern.len() - 1));
+            }
             // In a bytes pattern only `\x` is a hex escape, so `\u`, `\U`
             // and `\N` are simply unknown there.
             if bytes_mode && !pattern[(bs + 1).min(pattern.len())..].starts_with('x') {
@@ -221,6 +252,12 @@ fn escape_written(pattern: &str, bs: usize) -> String {
         }
     }
     out
+}
+
+/// True when the pattern ends with an odd run of backslashes, i.e. a
+/// dangling escape: CPython reports that before any earlier escape error.
+fn dangling_backslash(pattern: &str) -> bool {
+    pattern.chars().rev().take_while(|&c| c == '\\').count() % 2 == 1
 }
 
 /// The backslash that starts the escape ending at `at`.

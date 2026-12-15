@@ -381,3 +381,35 @@ def test_incomplete_hex_escape_quotes_the_escape_written():
     # message names the escape rather than calling it incomplete.
     with pytest.raises(rurex.error, match=r"bad escape \\uD800 at position 0"):
         rurex.compile("\\uD800")
+
+
+def test_incomplete_escape_at_end_of_pattern_matches_re():
+    # Too few hex digits at the end of the pattern is "incomplete escape
+    # \X…" at the backslash; \p and \p{ are simply unknown.
+    for pat in (
+        r"\x1", r"\u12", r"\U1234567", r"\x", r"\u", r"\U", r"a\x1",
+        r"\p", r"\p{", b"\\x1", b"\\u12", b"\\p",
+    ):
+        with pytest.raises(rurex.error) as ours:
+            rurex.compile(pat)
+        with pytest.raises(stdre.error) as theirs:
+            stdre.compile(pat)
+        assert str(ours.value) == str(theirs.value), pat
+    # A dangling final backslash is CPython's first error, at that
+    # backslash as written -- even inside a VERBOSE comment.
+    for pat in (
+        "\\x1\\", "\\q\\", "\\p\\", "a**\\", "a{2,1}\\", "*\\",
+        "a\\", "(?x)a # \\", "(?x)#\\", "(?x)a\\", "a\n\\",
+    ):
+        with pytest.raises(rurex.error) as ours:
+            rurex.compile(pat)
+        with pytest.raises(stdre.error) as theirs:
+            stdre.compile(pat)
+        assert str(ours.value) == str(theirs.value), pat
+    # An escaped backslash at the end is not dangling.
+    assert rurex.compile("a\\\\").match("a\\")
+    # The set path reports the same first error.
+    with pytest.raises(rurex.error, match=r"bad escape \(end of pattern\)"):
+        rurex.compile_set(["(?x)a # \\"])
+    with pytest.raises(rurex.error, match=r"incomplete escape \\x1"):
+        rurex.compile_set([r"\x1"])
