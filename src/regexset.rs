@@ -87,27 +87,6 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
     }
     let bytes_mode = mode.unwrap_or(false);
 
-    // A dangling final backslash is CPython's first error, and the set's
-    // patterns are checked as written (the engine never sees a trailing
-    // backslash inside a VERBOSE comment).
-    for (item, text) in items.iter().zip(&texts) {
-        if let Some(at) = crate::regex::dangling_escape_pos(item, bytes_mode)? {
-            let (l, c) = if bytes_mode {
-                error::line_col_bytes(text.as_bytes(), at)
-            } else {
-                error::line_col_text(text, at)
-            };
-            return Err(error::make_error(
-                py,
-                "bad escape (end of pattern)",
-                item,
-                Some(at),
-                Some(l),
-                Some(c),
-            )?);
-        }
-    }
-
     let cfg = flags::translate(flags, bytes_mode).map_err(PyValueError::new_err)?;
 
     // The same scan as `Regex::build` runs: a stacked quantifier is

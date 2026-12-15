@@ -588,26 +588,6 @@ pub(crate) enum Hay<'a> {
 /// `pattern` becomes the error's `pattern` attribute; `text` is the
 /// (UTF-8 validated) pattern text, as the user wrote it.
 ///
-/// The position of a dangling final backslash in the pattern as written
-/// (an odd run of trailing backslashes), in characters for `str` and
-/// bytes for a bytes pattern.
-pub(crate) fn dangling_escape_pos(
-    pattern: &Bound<'_, PyAny>,
-    bytes_mode: bool,
-) -> PyResult<Option<usize>> {
-    let odd = |text: &[u8]| text.iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 1;
-    if bytes_mode {
-        let bytes = pattern.cast::<PyBytes>()?;
-        let raw = bytes.as_bytes();
-        return Ok(odd(raw).then(|| raw.len() - 1));
-    }
-    let text = pattern.cast::<PyString>()?;
-    let text = text
-        .to_str()
-        .map_err(|_| PyTypeError::new_err("invalid str pattern"))?;
-    Ok(odd(text.as_bytes()).then(|| text.chars().count() - 1))
-}
-
 /// The engine is built from the rewritten text (`flags::engine_text`),
 /// which for a `str` pattern removes the constructs that could match
 /// invalid UTF-8, so the first parse does not enforce UTF-8: an error
@@ -1255,23 +1235,6 @@ impl Regex {
                 pattern.get_type()
             )));
         };
-        // CPython reports a dangling final backslash before anything
-        // else, at that backslash in the text as written (even inside a
-        // VERBOSE comment, where the engine would not see it at all).
-        if let Some(at) = dangling_escape_pos(pattern, bytes_mode)? {
-            let (l, c) = match &pat {
-                Pattern::Text(t) => error::line_col_text(t, at),
-                Pattern::Bytes(b) => error::line_col_bytes(b, at),
-            };
-            return Err(error::make_error(
-                py,
-                "bad escape (end of pattern)",
-                pattern,
-                Some(at),
-                Some(l),
-                Some(c),
-            )?);
-        }
         // Fold leading global inline flags into the flag bits,
         // rewrite scoped `(?a:` groups, and reject the two constructs
         // CPython rejects but the engine would accept (mid-pattern

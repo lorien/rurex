@@ -143,17 +143,17 @@ pub(crate) fn cppythonize_ast(
         K::UnicodeClassInvalid => {
             // `\p` not followed by a property (`\p{`), but with more
             // pattern after it (`\p\\`): CPython calls it a bad escape.
-            if dangling_backslash(pattern) {
+            let bs = escape_start(pattern, at);
+            if dangling_follows(pattern, bs, 2) {
                 return Some(("bad escape (end of pattern)".to_string(), pattern.len() - 1));
             }
-            let bs = escape_start(pattern, at);
             match pattern[(bs + 1).min(pattern.len())..].chars().next() {
                 Some(c) => Some((format!("bad escape \\{c}"), bs)),
                 None => Some(("bad escape (end of pattern)".to_string(), bs)),
             }
         }
         K::EscapeUnrecognized => {
-            if dangling_backslash(pattern) {
+            if dangling_follows(pattern, at, 2) {
                 return Some(("bad escape (end of pattern)".to_string(), pattern.len() - 1));
             }
             // CPython quotes the escape as written: `bad escape \q`.
@@ -186,7 +186,8 @@ pub(crate) fn cppythonize_ast(
         }
         K::EscapeHexInvalidDigit | K::EscapeHexInvalid => {
             let bs = escape_start(pattern, at);
-            if dangling_backslash(pattern) {
+            let written = escape_written(pattern, bs);
+            if dangling_follows(pattern, bs, written.chars().count()) {
                 return Some(("bad escape (end of pattern)".to_string(), pattern.len() - 1));
             }
             // In a bytes pattern only `\x` is a hex escape, so `\u`, `\U`
@@ -202,7 +203,6 @@ pub(crate) fn cppythonize_ast(
             // `\U1234567`) at the backslash. Too few digits is
             // "incomplete escape"; a complete but invalid code point
             // (`\U00110000`) is "bad escape".
-            let written = escape_written(pattern, bs);
             let verb = match kind {
                 K::EscapeHexInvalidDigit => "incomplete escape",
                 _ => "bad escape",
@@ -254,8 +254,16 @@ fn escape_written(pattern: &str, bs: usize) -> String {
     out
 }
 
+/// True when a dangling final backslash immediately follows the escape
+/// that starts at `bs` and is `len` characters long: CPython's tokenizer
+/// then reports the dangling escape instead of that escape's own error
+/// (`\q\` is dangling, `\qbc\` is `bad escape \q`).
+fn dangling_follows(pattern: &str, bs: usize, len: usize) -> bool {
+    dangling_backslash(pattern) && bs + len == pattern.len() - 1
+}
+
 /// True when the pattern ends with an odd run of backslashes, i.e. a
-/// dangling escape: CPython reports that before any earlier escape error.
+/// dangling escape.
 fn dangling_backslash(pattern: &str) -> bool {
     pattern.chars().rev().take_while(|&c| c == '\\').count() % 2 == 1
 }
