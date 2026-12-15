@@ -15,9 +15,11 @@
   `validate_pattern`, `src/regex.rs`).
 - New test `test_incomplete_hex_escape_quotes_the_escape_written` in
   `tests/test_error_parity.py` compares message, `msg`, `pos` and
-  `pattern` with `re` for nineteen patterns, including the invalid
-  code point, mixed case and a nested class, and pins the surrogate
-  message rurex gives for a pattern `re` accepts.
+  `pattern` with `re` for fifteen patterns (nested class included), pins
+  the invalid-code-point and mixed-case messages against the 3.13
+  wording (before 3.13 the stdlib leaks an `OverflowError` there, so the
+  live comparison is gated), and pins the surrogate message rurex gives
+  for a pattern `re` accepts.
 
 ### Docs checked
 

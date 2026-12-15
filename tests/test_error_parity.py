@@ -348,7 +348,6 @@ def test_incomplete_hex_escape_quotes_the_escape_written():
     for pat in (
         r"[\x1]", r"[\u12]", r"[\U1234567]", r"[\xzz]", r"[\x]", r"[\u]",
         r"[\U]", r"[\xF]", r"a[\x1]b", r"\xzz", r"[[\x1]]",
-        r"\U00110000", r"[\U00110000]", r"\UaBaBaBaB", r"[\UaBaBaBaB]",
         b"[\\x1]", b"[\\u12]", b"[\\U1234]", b"[\\N{x}]",
     ):
         with pytest.raises(rurex.error) as ours:
@@ -361,6 +360,23 @@ def test_incomplete_hex_escape_quotes_the_escape_written():
             theirs.value.pos,
             theirs.value.pattern,
         ), pat
+    # A complete but invalid code point is "bad escape". Before 3.13 the
+    # stdlib leaks an OverflowError here instead, so the expected text is
+    # pinned and `re` is compared only where it has the 3.13 wording.
+    invalid = {
+        r"\U00110000": "bad escape \\U00110000 at position 0",
+        r"[\U00110000]": "bad escape \\U00110000 at position 1",
+        r"\UaBaBaBaB": "bad escape \\UaBaBaBaB at position 0",
+        r"[\UaBaBaBaB]": "bad escape \\UaBaBaBaB at position 1",
+    }
+    for pat, expected in invalid.items():
+        with pytest.raises(rurex.error) as ours:
+            rurex.compile(pat)
+        assert str(ours.value) == expected, pat
+        if sys.version_info >= (3, 13):
+            with pytest.raises(stdre.error) as theirs:
+                stdre.compile(pat)
+            assert str(theirs.value) == expected, pat
     # A surrogate escape is a pattern rurex rejects by design, but the
     # message names the escape rather than calling it incomplete.
     with pytest.raises(rurex.error, match=r"bad escape \\uD800 at position 0"):
