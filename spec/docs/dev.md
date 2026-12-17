@@ -253,6 +253,10 @@ per-piece cost is a per-call cost (the corpus `--op split` row holds
 about one piece per short post, so its million calls hide it). The
 `window-search` row is the one the window-bounded transcode makes
 possible; before it, every such call encoded the whole string.
+Four forms time a whole `finditer` or scanner `search` loop
+(`finditer-words`, `finditer-markers`, `finditer-first`, `scanner-words`):
+they scan ahead of the caller and release the GIL once per batch, so
+they are the ones to run with `--threads 1,4,8`.
 A point reports a `check` field — a checksum of its result — and
 the driver aborts when the two sides disagree, because a build that
 produces the wrong result, or skips the work, would otherwise read as a

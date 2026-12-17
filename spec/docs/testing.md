@@ -32,14 +32,16 @@ feature, which the work-counting tests need (see "Work-counting tests").
 ### Work-counting tests
 
 Cost guards (a miss stops at the start position, a `pos` near the end of
-an ASCII text is not walked, a loop does one engine call per step, a
-`Match` read copies only its piece of a bytes-like haystack, a one-shot
-call reads one in place, only `bytes` data releases the GIL, a rotation
-through many patterns builds no new search state) assert counts, not
-wall-clock time. They use the `counted(fn)` fixture from
-`tests/conftest.py`, which runs `fn` and returns the `rurex._counters()`
-dict (`walked`, `transcoded`, `anchored`, `searched`, `copied`, `caches`,
-`detached`, `scanned`).
+an ASCII text is not walked, a loop does one engine call per match,
+`finditer` and a scanner's `search` release the GIL once per batch and
+not for the first match, a `Match` read copies only its piece of a
+bytes-like haystack, a one-shot call reads one in place, only `bytes`
+data releases the GIL in a one-shot call, a rotation through many
+patterns builds no new search state) assert counts, not wall-clock
+time. They use the `counted(fn)` fixture from `tests/conftest.py`, which
+runs `fn` and returns the `rurex._counters()` dict (`walked`,
+`transcoded`, `anchored`, `searched`, `copied`, `caches`, `detached`,
+`scanned`, `waited`).
 `_counters` exists only in a build with the `counters` Cargo feature, so
 the tests skip on a plain build; with `RUREX_REQUIRE_COUNTERS=1` the
 skip becomes a failure. CI and `make test-all` set it. Do not add

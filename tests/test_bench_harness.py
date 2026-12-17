@@ -205,6 +205,10 @@ SYNTHETIC_FORMS = (
     "rotating-32",
     "bytes-like-match",
     "split-str",
+    "finditer-words",
+    "finditer-markers",
+    "finditer-first",
+    "scanner-words",
 )
 
 
@@ -338,7 +342,9 @@ def test_a_point_reports_the_same_checksum_for_the_same_result():
         else:
             again = synthetic.result_check(calls[0].fn())
         assert again == check, name
-        assert check["kind"] in ("str", "bytes", "match", "miss", "many", "list")
+        assert check["kind"] in (
+            "str", "bytes", "match", "miss", "many", "list", "count"
+        )
 
 
 def test_a_rotation_round_runs_every_pattern_on_one_document():

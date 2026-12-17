@@ -106,13 +106,49 @@ stored program.
   scans stay GIL-held, matching `re`'s own behavior and avoiding a
   lock convoy across threads. This gates single-window scans
   (`search`, `fullmatch`, `findall`, `is_match`, and `RegexSet`'s
-  `is_match`/`matches`); the per-match loops
-  (`finditer`, the scanners, `split`, the general path of `sub`) and
-  the anchored `match` hold the GIL per step, because a step normally
-  ends a few bytes past the previous match (or, for `match`, where the
-  pattern stops matching at the start position) and a handoff cannot be
-  paid back (see `per_step`). The literal `sub` path below is a
-  whole-scan loop and does gate.
+  `is_match`/`matches`); `finditer` and the scanner's `search` scan
+  ahead instead (next bullet). `split`, the general path of `sub` and the
+  anchored `match` (also the scanner's `match`) hold the GIL per step,
+  because a step normally ends a few bytes past the previous match (or,
+  for `match`, where the pattern stops matching at the start position) and
+  a handoff cannot be paid back (see `per_step`). The literal `sub` path
+  below is a whole-scan loop and does gate.
+- `finditer` and the scanner's `search` find matches ahead of the caller and
+  release the GIL once per batch, but only once the scan is long enough to pay
+  for it. Until then a pull holds the GIL (`ScanCursor::step_one`, which the
+  scanner's `match` also runs): it searches for the match asked for (after an
+  empty match, first the retry for a non-empty one at the same position),
+  builds the `Match` from it, keeps no buffer and searches no further, because
+  a search for a match nobody asked for scans to the end of the window when
+  there is none. A refill (`ScanCursor::refill`) releases the GIL when the 4
+  KB gate is open and at least 4 KB of window is left. It takes one engine
+  bundle and keeps what it finds in a buffer (`Ahead`), already converted to
+  Python offsets inside the released section; taking a match only moves the
+  cursor and builds the `Match`. The gate opens once the pulls that held the
+  GIL have covered 4 KB between them (a dense scan, whose matches span little
+  text, gets there after a few hundred pulls) and stays open while each refill
+  that released the GIL covers 4 KB itself. A refill that releases it looks
+  ahead: it takes as many matches as the refills have found so far, up to
+  1024, so a caller that stops after `n` matches has found at most `2n`, or
+  fewer when its scan has progressed 64 KiB past the end of its first match.
+  Progress is the end of the last match found, so a pattern of empty matches
+  (`\b`, `x*`, `(?m)^`), which leaves the scan position where it was, is
+  bounded and gated like any other. The 64 KiB cap stops further searches; the
+  search under way when it is passed still runs to its match or to the end of
+  the window, because cutting its input short would change what `$` and `\b`
+  see (a bounded search would change leftmost-first results at its limit, as
+  `ab|a` and `a.*b` show). That search is the most a caller that stops early
+  can waste, and it follows a refill that released the GIL. The cursor's own
+  position moves only when a match is taken, so the scanner's `match` drops
+  the buffer and runs from the cursor.
+  Each pull borrows the iterator mutably (`borrow_scan`): a thread that finds
+  it borrowed waits, detached, while the interpreter has a GIL, and raises
+  `re`'s `ValueError: regular expression scanner already executing` without
+  one. No Python code runs under the borrow. The
+  haystack is immutable for the scan (a `str`, `bytes`, or the snapshot of a
+  bytes-like input), so nothing the scan reads can change while the GIL is
+  released. On a free-threaded build there is no GIL to release and the change
+  is neutral.
 - `match`/`prefixmatch` and the scanner's `match` ask a lazily built
   start-anchored engine (the `regex-automata` meta engine under the
   `regex` crate, same source and flags) for the match starting exactly
@@ -170,7 +206,7 @@ stored program.
   stale entry of a dropped engine is never hit again). Storage is at most
   four bundles per engine, freed with the pattern, plus 16 per thread.
 - The capture scratch is part of that bundle, so a `search`, a
-  `finditer` step, a scanner step, the loop of `sub`'s general path, a
+  `finditer` refill, a scanner step, the loop of `sub`'s general path, a
   whole `split` loop or a grouped `findall` match fills scratch instead
   of allocating a `Captures`. The `fullmatch` and
   start-anchored engines are built on first use and own their own
@@ -294,10 +330,12 @@ Three paths make CPython fill that cache: the reuse fill described
 next; the first read of a `str` subclass instance through its end (see
 below); and the legacy `Scanner.scan`, which takes the haystack through
 `extract::<&str>` (`PyUnicode_AsUTF8`). No other path fills it. The
-per-step fetch of `FindIter` and of `SreScanner` calls `extract::<&str>`
-only when the creation view was already a borrow, so it finds a filled
-cache or ASCII data, and `Match.endpos` is a stored field. One
-`finditer` step does not warm a string. The benchmark's warm encoding
+fetch of `FindIter` and of `SreScanner`, per refill, per pull that holds
+the GIL and per scanner `match` (a pull from the buffer fetches nothing),
+calls
+`extract::<&str>` only when the creation view was already a borrow, so it
+finds a filled cache or ASCII data, and `Match.endpos` is a stored field.
+One `finditer` step does not warm a string. The benchmark's warm encoding
 regime is built with two whole-string reads in a row, and its cold
 regime rotates over equal copies so that no string is read twice in a
 row (`docs/benchmarks.md`).

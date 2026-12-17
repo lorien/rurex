@@ -83,7 +83,8 @@ FORMS_DEFAULTS = {
     "synthetic": (
         "literal-str,literal-bytes,group-str,group-nonascii,zero-width,"
         "mapped-sub,cold-ucs4,window-search,rotating-32,bytes-like-match,"
-        "split-str"
+        "split-str,finditer-words,finditer-markers,finditer-first,"
+        "scanner-words"
     ),
 }
 

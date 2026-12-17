@@ -22,3 +22,16 @@ your plan, and keep the docs in sync with the code.
   (for example `regexus`). Keep addresses in the local SSH configuration
   or `/etc/hosts`, not in tracked files.
 - Redact addresses from logs or results before committing them.
+
+## Measuring single-thread cost
+
+- On macOS, compare builds by instructions retired
+  (`/usr/bin/time -l python script.py`), not by wall time. Wall time of
+  two builds of the same source moves 3–8% with code layout. To size a
+  suspect component, build a throwaway variant without it and compare
+  instruction counts.
+- When you build a tree extracted with `git archive` into a shared
+  `CARGO_TARGET_DIR`, run `touch src/*.rs` first. The extracted files
+  keep old mtimes, so cargo reuses the previous build and the A/B
+  builds are silently identical. Touch before each tree's build, not once
+  for all of them, and compare the built `.so` md5 values before measuring.
