@@ -267,6 +267,15 @@ pub struct Search<'a> {
 }
 
 impl<'a> Search<'a> {
+    /// Whether the pattern has no capture group besides the whole match.
+    /// This is the pattern's, not the scratch's: `Locs::len` is 0 while the
+    /// scratch holds no match, so it cannot answer for a fresh bundle or
+    /// one whose last search missed.
+    #[inline]
+    pub fn groupless(&self) -> bool {
+        self.re.captures_len() == 1
+    }
+
     #[inline]
     pub fn is_match<H: AsRef<[u8]> + ?Sized>(&self, hay: &H) -> bool {
         let input = Input::new(hay.as_ref()).earliest(true);
@@ -299,6 +308,19 @@ impl<'a> Search<'a> {
     pub fn find_at<H: AsRef<[u8]> + ?Sized>(&self, hay: &H, at: usize) -> Option<Found> {
         let hay = hay.as_ref();
         let input = Input::new(hay).span(at..hay.len());
+        self.re
+            .search_with(&mut self.cache.borrow_mut(), &input)
+            .map(|m| Found {
+                start: m.start(),
+                end: m.end(),
+            })
+    }
+
+    /// Like `find_at`, for the match that starts exactly at `at`. The
+    /// haystack before `at` stays visible to look-behind assertions.
+    #[inline]
+    pub fn find_anchored_at(&self, hay: &[u8], at: usize) -> Option<Found> {
+        let input = Input::new(hay).span(at..hay.len()).anchored(Anchored::Yes);
         self.re
             .search_with(&mut self.cache.borrow_mut(), &input)
             .map(|m| Found {

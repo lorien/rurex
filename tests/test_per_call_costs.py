@@ -32,6 +32,34 @@ def test_regex_set_scan_of_a_long_haystack_releases_the_gil(counted, method):
     assert work["detached"] == 1
 
 
+# A window of a large haystack
+
+
+# `fullmatch` on a VERBOSE pattern that ends in a comment: the anchored
+# `\A(?:...)\z` build fails, so it takes the plain-search
+# fallback. The last case reaches that branch for as long as that bug stands.
+WINDOW_CALLS = {
+    "search": (r"\S+", 0, "search"),
+    "fullmatch": (r"\S+", 0, "fullmatch"),
+    "fullmatch-fallback": (r"\S+ # c", rurex.X, "fullmatch"),
+}
+
+
+@pytest.mark.parametrize("window, detached", [((0, None), 1), ((len(LONG) - 3, None), 0)])
+@pytest.mark.parametrize("kind", ["str", "bytes"])
+@pytest.mark.parametrize("call", list(WINDOW_CALLS))
+def test_a_scan_releases_the_gil_for_the_window_it_scans(counted, call, kind, window, detached):
+    # The gate is the scanned window's size, not the length of the text
+    # before it: a three-character window of a 12,000-character string
+    # keeps the GIL, whose handoff would cost more than the scan.
+    pattern, flags, method = WINDOW_CALLS[call]
+    text = LONG if kind == "str" else LONG.encode()
+    p = rurex.compile(pattern if kind == "str" else pattern.encode(), flags)
+    pos, endpos = window
+    work = counted(lambda: getattr(p, method)(text, pos, endpos))
+    assert work["detached"] == detached
+
+
 # Replacement templates
 
 BAD_TEMPLATES = [

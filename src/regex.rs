@@ -206,6 +206,13 @@ fn to_py_spans(s: &str, ascii: bool, start: (usize, usize), spans: &mut [Option<
     if ascii {
         return;
     }
+    // A pattern without groups has one span, already ordered: two counts
+    // replace the sort, the dedup and the two searches.
+    if let [Some((a, b))] = *spans {
+        let first = start.1 + count_chars(&s[start.0..a]);
+        spans[0] = Some((first, first + count_chars(&s[a..b])));
+        return;
+    }
     const INLINE: usize = 32;
     let n = spans.iter().flatten().count() * 2;
     if n == 0 {
@@ -330,27 +337,58 @@ fn text_window(
     window(pb.unwrap_or(s.len()), Some(eb), s.len()).map(|(pb, eb)| (pb, eb, pc))
 }
 
-/// `text_window` for the call sites: a view that is the string's filled
-/// UTF-8 cache gets its offsets from the string's UCS units, whose cost
-/// is a vectorized count rather than a decode.
-fn view_window(
+/// The window of a call on a `str`, with what the result needs besides it.
+struct TextView {
+    /// One character is one byte, so byte offsets are character offsets.
+    ascii: bool,
+    /// Byte bounds of the window in the view, and the character index of
+    /// its start (`text_window`).
+    pb: usize,
+    eb: usize,
+    pc: usize,
+    /// The `endpos` a `Match` reports: `endpos` clamped to the length of
+    /// the string in characters, read from the object in O(1) (no UTF-8
+    /// view, so no cache fill, and a lone surrogate counts as one
+    /// character).
+    endpos: usize,
+}
+
+/// `text_window` for the call sites, which also read the `str`'s header
+/// once for everything they need from it (`utf8::probe`): whether it is
+/// ASCII, its length, and, when `s` is its filled UTF-8 cache, its UCS
+/// units, whose count is a vectorized pass rather than a decode. `None`
+/// when the window is empty or inverted.
+fn text_view(
     string: &Bound<'_, PyAny>,
     s: &str,
-    ascii: bool,
     base: usize,
     pos: usize,
     endpos: Option<usize>,
-) -> Option<(usize, usize, usize)> {
+) -> PyResult<Option<TextView>> {
+    let probe = crate::utf8::probe(string);
+    let ascii = probe.as_ref().is_some_and(|p| p.ascii);
     let units = if ascii || base > 0 || (pos == 0 && endpos.is_none()) {
         None
     } else {
-        crate::utf8::warm_units(string, s)
+        probe.as_ref().and_then(|p| p.warm_units(string, s))
     };
-    let window = text_window(s, ascii, base, units.as_ref(), pos, endpos);
-    if let (Some(units), Some((pb, _, pc))) = (&units, window) {
+    let Some((pb, eb, pc)) = text_window(s, ascii, base, units.as_ref(), pos, endpos) else {
+        return Ok(None);
+    };
+    if let Some(units) = &units {
         units.remember(string, pc, pb);
     }
-    window
+    let endpos = match probe.as_ref().and_then(|p| p.len()) {
+        Some(len) => clamp_endpos(endpos, len),
+        None => text_endpos(string, endpos)?,
+    };
+    Ok(Some(TextView {
+        ascii,
+        pb,
+        eb,
+        pc,
+        endpos,
+    }))
 }
 
 // Inlined into `ScanCursor::step_one`, see there.
@@ -1618,11 +1656,16 @@ impl Regex {
         let engine = slf.start_anchored()?;
         match hay {
             Hay::Text(s, _mapped, base) => {
-                let ascii = crate::utf8::is_ascii_obj(string);
-                let Some((pb, eb, pc)) = view_window(string, s, ascii, base, pos, endpos) else {
+                let Some(TextView {
+                    ascii,
+                    pb,
+                    eb,
+                    pc,
+                    endpos: ep,
+                }) = text_view(string, s, base, pos, endpos)?
+                else {
                     return Ok(None);
                 };
-                let ep = text_endpos(string, endpos)?;
                 let hay = &s[..eb];
                 let spans = per_step(|| anchored_spans(engine, hay.as_bytes(), pb));
                 Ok(spans.map(|mut sp| {
@@ -1681,11 +1724,16 @@ impl Regex {
         };
         match hay {
             Hay::Text(s, _mapped, base) => {
-                let ascii = crate::utf8::is_ascii_obj(string);
-                let Some((pb, eb, pc)) = view_window(string, s, ascii, base, pos, endpos) else {
+                let Some(TextView {
+                    ascii,
+                    pb,
+                    eb,
+                    pc,
+                    endpos: ep,
+                }) = text_view(string, s, base, pos, endpos)?
+                else {
                     return Ok(None);
                 };
-                let ep = text_endpos(string, endpos)?;
                 let hay = &s[pb..eb];
                 match slf.anchored() {
                     Some(Inner::Text(engine)) => {
@@ -1715,7 +1763,7 @@ impl Regex {
                             Inner::Bytes(_) => unreachable!(),
                         };
                         let whole = &s[..eb];
-                        let spans = maybe_detach(py, detach, whole.len(), || {
+                        let spans = maybe_detach(py, detach, eb - pb, || {
                             captures_spans_text(engine, whole, pb)
                         });
                         Ok(spans.filter(|sp| sp[0] == Some((pb, eb))).map(|mut sp| {
@@ -1762,7 +1810,7 @@ impl Regex {
                             Inner::Text(_) => unreachable!(),
                         };
                         let whole = &b[..eb];
-                        let spans = maybe_detach(py, detach, whole.len(), || {
+                        let spans = maybe_detach(py, detach, eb - pb, || {
                             captures_spans_bytes(engine, whole, pb)
                         });
                         Ok(spans.filter(|sp| sp[0] == Some((pb, eb))).map(|sp| {
@@ -1810,17 +1858,10 @@ impl Regex {
             slf.stand_in,
             Some(crate::utf8::Window { pos, endpos }),
         )? {
-            Some(Hay::Text(s, _, base)) => (
-                view_window(
-                    string,
-                    s,
-                    crate::utf8::is_ascii_obj(string),
-                    base,
-                    pos,
-                    endpos,
-                ),
-                text_endpos(string, endpos)?,
-            ),
+            Some(Hay::Text(s, _, base)) => match text_view(string, s, base, pos, endpos)? {
+                Some(v) => (Some((v.pb, v.eb, v.pc)), v.endpos),
+                None => (None, text_endpos(string, endpos)?),
+            },
             Some(Hay::Bytes(b)) => (
                 window(pos, endpos, b.len()).map(|(pb, eb)| (pb, eb, 0)),
                 clamp_endpos(endpos, b.len()),
@@ -2005,19 +2046,23 @@ impl Regex {
         };
         match hay {
             Hay::Text(s, _mapped, base) => {
-                let ascii = crate::utf8::is_ascii_obj(string);
-                let Some((pb, eb, pc)) = view_window(string, s, ascii, base, pos, endpos) else {
+                let Some(TextView {
+                    ascii,
+                    pb,
+                    eb,
+                    pc,
+                    endpos: ep,
+                }) = text_view(string, s, base, pos, endpos)?
+                else {
                     return Ok(None);
                 };
-                let ep = text_endpos(string, endpos)?;
                 let engine = match &slf.inner {
                     Inner::Text(re) => re,
                     Inner::Bytes(_) => unreachable!(),
                 };
                 let hay = &s[..eb];
-                let spans = maybe_detach(py, detach, hay.len(), || {
-                    captures_spans_text(engine, hay, pb)
-                });
+                let spans =
+                    maybe_detach(py, detach, eb - pb, || captures_spans_text(engine, hay, pb));
                 Ok(spans.map(|mut sp| {
                     to_py_spans(s, ascii, (pb, pc), &mut sp);
                     Match::new(
@@ -2040,7 +2085,7 @@ impl Regex {
                     Inner::Text(_) => unreachable!(),
                 };
                 let hay = &b[..eb];
-                let spans = maybe_detach(py, detach, hay.len(), || {
+                let spans = maybe_detach(py, detach, eb - pb, || {
                     captures_spans_bytes(engine, hay, pb)
                 });
                 Ok(spans.map(|sp| {
@@ -2081,8 +2126,7 @@ impl Regex {
         };
         match hay {
             Hay::Text(s, _mapped, base) => {
-                let ascii = crate::utf8::is_ascii_obj(string);
-                let Some((pb, eb, _)) = view_window(string, s, ascii, base, pos, endpos) else {
+                let Some(TextView { pb, eb, .. }) = text_view(string, s, base, pos, endpos)? else {
                     return Ok(0);
                 };
                 let engine = match &slf.inner {
@@ -2131,8 +2175,7 @@ impl Regex {
         };
         match (hay, &slf.inner) {
             (Hay::Text(s, mapped, base), Inner::Text(engine)) => {
-                let ascii = crate::utf8::is_ascii_obj(string);
-                let Some((pb, eb, _)) = view_window(string, s, ascii, base, pos, endpos) else {
+                let Some(TextView { pb, eb, .. }) = text_view(string, s, base, pos, endpos)? else {
                     return Ok(PyList::empty(py));
                 };
                 let retry = slf.retry_engine().map(Arc::as_ref);
@@ -2611,9 +2654,20 @@ fn find_at_bounded<H: AsRef<[u8]> + ?Sized>(re: &Search<'_>, hay: &H, at: usize)
 fn anchored_spans(re: &Engine, hay: &[u8], at: usize) -> Option<Spans> {
     counters::add(Counter::Anchored, 1);
     re.with(|engine, locs| {
+        if engine.groupless() {
+            return engine.find_anchored_at(hay, at).map(single_span);
+        }
         engine.captures_anchored_at(locs, hay, at)?;
         Some(text_spans_of(locs))
     })
+}
+
+/// The spans of a match of a pattern without capture groups: the match
+/// itself, read from the match and not from the capture scratch.
+fn single_span(found: Found) -> Spans {
+    let mut spans = Spans::new();
+    spans.push(Some((found.start(), found.end())));
+    spans
 }
 
 /// Group spans of the leftmost-first match at or after `start`, read into
@@ -2629,6 +2683,9 @@ fn spans_at_text(search: &Search<'_>, locs: &mut Locs, hay: &str, start: usize) 
         return None;
     }
     counters::add(Counter::Searched, 1);
+    if search.groupless() {
+        return search.find_at(hay, start).map(single_span);
+    }
     search.captures_read_at(locs, hay, start)?;
     Some(text_spans_of(locs))
 }
@@ -2929,6 +2986,9 @@ fn spans_at_bytes(search: &Search<'_>, locs: &mut Locs, hay: &[u8], start: usize
         return None;
     }
     counters::add(Counter::Searched, 1);
+    if search.groupless() {
+        return search.find_at(hay, start).map(single_span);
+    }
     search.captures_read_at(locs, hay, start)?;
     Some(text_spans_of(locs))
 }
@@ -4595,5 +4655,47 @@ mod tests {
         );
         assert_eq!(ends, [0, 30_000]);
         assert_eq!(result, (false, 65_536));
+    }
+
+    /// A pattern without capture groups reads its match from the match, not
+    /// from the capture scratch, whatever that scratch last held: a bundle
+    /// that was never used and one whose last search missed both report no
+    /// groups (`Captures::group_len` is 0 without a match), and neither may
+    /// send the call down the captures path. The scratch stays untouched
+    /// when the path is the right one.
+    #[test]
+    fn a_pattern_without_groups_never_fills_the_capture_scratch() {
+        let plain = Engine::new("a+", &flags::Config::default(), false).expect("compiles");
+        plain.with(|search, locs| {
+            assert_eq!(locs.len(), 0, "a fresh bundle holds no match");
+            let spans = spans_at_text(search, locs, "xaa", 0).expect("matches");
+            assert_eq!(&*spans, &[Some((1, 3))]);
+            assert_eq!(locs.len(), 0, "a fresh bundle took the captures path");
+            assert!(spans_at_text(search, locs, "xxx", 0).is_none());
+            let spans = spans_at_text(search, locs, "xaa", 0).expect("matches");
+            assert_eq!(&*spans, &[Some((1, 3))]);
+            assert_eq!(
+                locs.len(),
+                0,
+                "a bundle after a miss took the captures path"
+            );
+            let spans = spans_at_bytes(search, locs, b"xaa", 0).expect("matches");
+            assert_eq!(&*spans, &[Some((1, 3))]);
+            assert_eq!(locs.len(), 0, "the bytes spans took the captures path");
+        });
+        let anchored = Engine::new("a+", &flags::Config::default(), false).expect("compiles");
+        let spans = anchored_spans(&anchored, b"aab", 0).expect("matches");
+        assert_eq!(&*spans, &[Some((0, 2))]);
+        anchored.with(|_, locs| {
+            assert_eq!(locs.len(), 0, "the anchored match took the captures path");
+        });
+
+        // A pattern with a group still fills the scratch and reads it.
+        let grouped = Engine::new("(a)+", &flags::Config::default(), false).expect("compiles");
+        grouped.with(|search, locs| {
+            let spans = spans_at_text(search, locs, "xaa", 0).expect("matches");
+            assert_eq!(&*spans, &[Some((1, 3)), Some((2, 3))]);
+            assert_eq!(locs.len(), 2);
+        });
     }
 }

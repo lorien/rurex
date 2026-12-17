@@ -268,6 +268,19 @@ speedup; points without a checksum (the corpus modules) are not compared.
 `synthetic.py` publishes nothing: its numbers are review evidence, not a
 page.
 
+`benchmarks/small_call.py` times a short `search` that returns a `Match`
+(ASCII and non-ASCII `str`), `is_match`, a 3-character window of a warm
+1M-character string with and without a match, and a lexer loop
+(`\w+|.` through `match(s, pos)`, 200K characters of a new string) against
+`re` in one process, so the ratio holds on a development machine where
+absolute numbers do not:
+
+    make build-release && .venv/bin/python benchmarks/small_call.py
+
+With `--row ROW --engine rurex --calls N --repeat 1` it runs one row, which
+is what `/usr/bin/time -l` needs to compare two builds by instructions
+retired. It refuses the `counters` build, as the other runners do.
+
 Two floors bound different things, and a row below the second is not a
 result. `--aa` repeats one extension, so it bounds the sampling noise of a
 single build. A real A/B compares two builds, and the compiler lays the

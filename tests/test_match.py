@@ -230,6 +230,33 @@ def test_match_lastindex_lastgroup():
     assert m.lastindex == 2 and m.lastgroup == "x"
 
 
+@pytest.mark.parametrize("method", ["search", "match", "fullmatch"])
+@pytest.mark.parametrize(
+    "pattern, text, args",
+    [
+        (r"\w+", "h\u00e9llo w\u00f6rld", ()),
+        (r"\w+", "h\u00e9llo w\u00f6rld", (6,)),
+        (r"\w+", "h\u00e9llo w\u00f6rld", (6, 9)),
+        (rb"\w+", b"hello world", ()),
+        (rb"\w+", b"hello world", (6,)),
+        (rb"\w+", b"hello world", (6, 9)),
+    ],
+)
+def test_a_match_without_groups_reports_the_whole_match_only(method, pattern, text, args):
+    ours = getattr(rurex.compile(pattern), method)(text, *args)
+    theirs = getattr(stdre.compile(pattern), method)(text, *args)
+    assert (ours is None) == (theirs is None)
+    if theirs is None:
+        return
+    assert ours.span() == theirs.span()
+    assert ours.regs == theirs.regs
+    assert ours.group() == theirs.group()
+    assert ours.groups() == theirs.groups() == ()
+    assert ours.groupdict() == theirs.groupdict() == {}
+    assert ours.lastindex is None and ours.lastgroup is None
+    assert (ours.pos, ours.endpos) == (theirs.pos, theirs.endpos)
+
+
 def test_match_errors():
     m = rurex.compile(r"(a)").search("a")
     with pytest.raises(IndexError, match="no such group"):
