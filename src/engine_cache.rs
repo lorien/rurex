@@ -252,6 +252,9 @@ impl Locs {
         self.0.get_group(i).map(|s| (s.start, s.end))
     }
 
+    /// The group count of the last match, or 0 while the scratch holds no
+    /// match (a fresh bundle, or after a miss). To choose between the
+    /// captures path and the find path, use `Search::groupless` instead.
     #[inline]
     pub fn len(&self) -> usize {
         self.0.group_len()

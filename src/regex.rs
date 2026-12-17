@@ -423,6 +423,14 @@ fn detaches(can_detach: bool, hay_len: usize) -> bool {
 /// GIL-held otherwise. `can_detach` is `HayKeep::detachable`: a writable
 /// borrowed buffer keeps the thread attached, because another Python
 /// thread could write it while the scan reads it.
+///
+/// `hay_len` is the size of the text the scan reads: `eb - pb` for a
+/// `[pos, endpos)` window, the whole length for a scan of the whole
+/// haystack. Never pass the length of the text up to `endpos`: a small
+/// window near the end of a large string then pays a GIL release and
+/// re-acquire on every call. A new call site needs a case in
+/// `test_a_scan_releases_the_gil_for_the_window_it_scans`, one for each
+/// branch (fallbacks included).
 pub(crate) fn maybe_detach<F, T>(py: Python<'_>, can_detach: bool, hay_len: usize, f: F) -> T
 where
     F: Ungil + FnOnce() -> T,
