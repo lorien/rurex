@@ -307,9 +307,13 @@ exact `str`/`bytes`, and a plain copy for a subclass.
 `sub`/`subn`/`expand` templates are parsed eagerly (before scanning,
 like `re`): a bad template raises even when nothing matches. The
 messages mirror `re` (`bad escape \q at position 0`, `invalid group
-reference 1 at position 1`, `missing >, unterminated name`). One
-CPython quirk is preserved: an unknown name in `\g<name>` raises
-`IndexError: unknown group name 'x'`, not `rurex.error`.
+reference 1 at position 1`, `missing >, unterminated name`). A group
+name in `\g<...>` is validated first: an empty name is `missing group
+name`, and a malformed name is `bad character in group name '1a'` at
+the first character inside `<` (`bytes` templates show non-ASCII bytes
+escaped). One CPython quirk is preserved: a valid but unknown name in
+`\g<name>` raises `IndexError: unknown group name 'x'`, not
+`rurex.error`.
 
 A template that parses is cached on its pattern (16 per pattern, oldest
 dropped first), so repeating `sub`, `subn` or `expand` with it does not

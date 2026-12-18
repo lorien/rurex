@@ -1436,7 +1436,7 @@ impl Regex {
                 let empty: &[Option<String>] = &[];
                 let names =
                     template::names_map(self.names.as_deref().map_or(empty, |v| v.as_slice()));
-                template::parse(bytes, self.groups, &names)
+                template::parse(bytes, self.groups, &names, !text_mode)
             })
     }
 

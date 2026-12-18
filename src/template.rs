@@ -124,11 +124,43 @@ fn is_octal(b: u8) -> bool {
     b.is_ascii_digit() && b <= b'7'
 }
 
+/// `name.isidentifier()` as the running interpreter defines it for str
+/// templates.
+fn valid_text_name(name: &str) -> bool {
+    pyo3::Python::attach(|py| crate::flags::is_identifier(py, name))
+}
+
+/// CPython's `repr()` of a str template's group name.
+fn text_name_display(name: &str) -> String {
+    pyo3::Python::attach(|py| crate::flags::name_display(py, name, false))
+}
+
+/// A bytes template's group name shown as escaped bytes, like `re`.
+fn bytes_name_display(bytes: &[u8]) -> String {
+    let mut body = String::with_capacity(bytes.len());
+    for &b in bytes {
+        match b {
+            b'\\' => body.push_str("\\\\"),
+            b'\t' => body.push_str("\\t"),
+            b'\n' => body.push_str("\\n"),
+            b'\r' => body.push_str("\\r"),
+            0x20..=0x7e => body.push(b as char),
+            _ => body.push_str(&format!("\\x{b:02x}")),
+        }
+    }
+    if body.contains('\'') && !body.contains('"') {
+        format!("\"{body}\"")
+    } else {
+        format!("'{}'", body.replace('\'', "\\'"))
+    }
+}
+
 /// Parse a template against a pattern's group count and name map.
 pub(crate) fn parse(
     template: &[u8],
     ngroups: usize,
     names: &HashMap<&str, usize>,
+    bytes_mode: bool,
 ) -> Result<Template, TplError> {
     let mut pieces = Vec::new();
     let mut lit_start = 0usize;
@@ -198,6 +230,30 @@ pub(crate) fn parse(
                     flush(&mut pieces, i, lit_start);
                     group(&mut pieces, index, i + 3)?;
                 } else {
+                    let valid = if bytes_mode {
+                        content.is_ascii()
+                            && content
+                                .first()
+                                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+                            && content
+                                .iter()
+                                .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                    } else {
+                        std::str::from_utf8(content)
+                            .ok()
+                            .is_some_and(valid_text_name)
+                    };
+                    if !valid {
+                        let shown = if bytes_mode {
+                            bytes_name_display(content)
+                        } else {
+                            text_name_display(&String::from_utf8_lossy(content))
+                        };
+                        return Err(TplError::error(
+                            format!("bad character in group name {shown}"),
+                            i + 3,
+                        ));
+                    }
                     let name = String::from_utf8_lossy(content).into_owned();
                     match names.get(name.as_str()) {
                         Some(&index) => {
@@ -359,7 +415,7 @@ mod tests {
     use super::*;
 
     fn parse_str(t: &str, ngroups: usize) -> Result<Template, TplError> {
-        parse(t.as_bytes(), ngroups, &HashMap::new())
+        parse(t.as_bytes(), ngroups, &HashMap::new(), false)
     }
 
     fn cached(cache: &mut Cache, t: &str, parses: &mut usize) -> Result<Arc<Parsed>, TplError> {
@@ -496,15 +552,42 @@ mod tests {
     #[test]
     fn unknown_group_name_is_index_error() {
         let names = HashMap::from([("x", 1usize)]);
-        let err = parse(b"\\g<y>", 1, &names).unwrap_err();
+        let err = parse(b"\\g<y>", 1, &names, true).unwrap_err();
         assert!(err.index_error);
         assert_eq!(err.msg, "unknown group name 'y'");
     }
 
     #[test]
+    fn malformed_names_are_pattern_errors() {
+        for (tpl, msg, pos) in [
+            (r"\g<1a>", "bad character in group name '1a'", 3),
+            (r"\g<-1>", "bad character in group name '-1'", 3),
+            (r"\g<1.5>", "bad character in group name '1.5'", 3),
+            (r"\g< 1>", "bad character in group name ' 1'", 3),
+            (r"\g<+1>", "bad character in group name '+1'", 3),
+            (r"\g<1 >", "bad character in group name '1 '", 3),
+            (r"\g<a-b>", "bad character in group name 'a-b'", 3),
+            (r"\g<0x1>", "bad character in group name '0x1'", 3),
+        ] {
+            let err = parse_str(tpl, 1).unwrap_err();
+            assert_eq!(
+                (err.msg.as_str(), err.pos, err.index_error),
+                (msg, pos, false),
+                "{tpl}"
+            );
+        }
+        // Raw bytes that are not ASCII show as escaped bytes.
+        let err = parse(b"\\g<\xc3\xa9>", 0, &HashMap::new(), true).unwrap_err();
+        assert_eq!(err.msg, r"bad character in group name '\xc3\xa9'");
+        // A valid identifier that is not a pattern name stays an IndexError.
+        let err = parse(b"\\g<x>", 0, &HashMap::new(), true).unwrap_err();
+        assert!(err.index_error);
+    }
+
+    #[test]
     fn expansion_pieces() {
         let names = HashMap::from([("x", 1usize)]);
-        let t = parse(b"a\\g<x>b\\1", 1, &names).unwrap();
+        let t = parse(b"a\\g<x>b\\1", 1, &names, true).unwrap();
         let spans = vec![Some((0, 4)), Some((1, 3))];
         let hay = b"wxyzw";
         let mut out = Vec::new();
@@ -518,7 +601,7 @@ mod tests {
         // U+F0000 must stay.
         let hay = "a\u{F0000}b";
         let tpl = "\u{F0000}\\1";
-        let t = parse(tpl.as_bytes(), 1, &HashMap::new()).unwrap();
+        let t = parse(tpl.as_bytes(), 1, &HashMap::new(), false).unwrap();
         let spans = vec![Some((0, hay.len())), Some((0, hay.len()))];
         let mut out = Vec::new();
         expand(

@@ -85,6 +85,17 @@ TEMPLATE_EXPECTED = {
     '\\123': None,
     '\\0': None,
     '\\g<1073741823>': ('invalid group reference 1073741823', 3),
+    '\\g<1a>': ("bad character in group name '1a'", 3),
+    '\\g<-1>': ("bad character in group name '-1'", 3),
+    '\\g<>': ('missing group name', 3),
+    '\\g<1.5>': ("bad character in group name '1.5'", 3),
+    '\\g< 1>': ("bad character in group name ' 1'", 3),
+    '\\g<+1>': ("bad character in group name '+1'", 3),
+    '\\g<1 >': ("bad character in group name '1 '", 3),
+    '\\g<a-b>': ("bad character in group name 'a-b'", 3),
+    '\\g<0x1>': ("bad character in group name '0x1'", 3),
+    '\\g<x>': ("unknown group name 'x'", None),
+    '\\g<é>': ("unknown group name 'é'", None),
 }
 
 def _live(pattern):
@@ -135,6 +146,46 @@ def test_template_error_parity(repl):
             _live_sub(repl),
             TEMPLATE_EXPECTED[repl],
         )
+
+
+def test_template_malformed_names_cover_expand_sub_and_bytes():
+    m = rurex.match(r"(a)", "a")
+    with pytest.raises(rurex.PatternError) as ours:
+        m.expand(r"\g<1a>")
+    assert (ours.value.msg, ours.value.pos) == (
+        "bad character in group name '1a'", 3)
+    with pytest.raises(stdre.error) as theirs:
+        stdre.match(r"(a)", "a").expand(r"\g<1a>")
+    assert str(ours.value) == str(theirs.value)
+    # sub and subn share the template parser.
+    for call in (
+        lambda: rurex.sub("(a)", r"\g<1a>", "a"),
+        lambda: rurex.subn("(a)", r"\g<1a>", "a"),
+    ):
+        with pytest.raises(rurex.PatternError) as raised:
+            call()
+        assert raised.value.msg == "bad character in group name '1a'"
+    # A bytes template reports a non-ASCII name as escaped bytes.
+    mb = rurex.match(b"(a)", b"a")
+    with pytest.raises(rurex.PatternError) as ours:
+        mb.expand(b"\\g<\xc3\xa9>")
+    assert (ours.value.msg, ours.value.pos) == (
+        "bad character in group name '\\xc3\\xa9'", 3)
+    # Python 3.10 renders a bytes group name as latin-1 text instead of
+    # escaped bytes, so compare against the live `re` only where it has
+    # the 3.11+ wording (see test_bytes_group_names_are_ascii_identifiers_like_re).
+    if sys.version_info >= (3, 11):
+        with pytest.raises(stdre.error) as theirs:
+            stdre.match(b"(a)", b"a").expand(b"\\g<\xc3\xa9>")
+        assert (ours.value.msg, ours.value.pos) == (
+            theirs.value.msg, theirs.value.pos)
+    with pytest.raises(rurex.PatternError) as ours:
+        mb.expand(b"\\g<1a>")
+    assert ours.value.msg == "bad character in group name '1a'"
+    # Valid unicode identifiers and valid unknown names stay IndexError.
+    for tpl in ("\\g<é>", r"\g<x>"):
+        with pytest.raises(IndexError, match="unknown group name"):
+            m.expand(tpl)
 
 
 @pytest.mark.filterwarnings("ignore::rurex.PossessiveQuantifierWarning")
