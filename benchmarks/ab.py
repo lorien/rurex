@@ -84,7 +84,7 @@ FORMS_DEFAULTS = {
         "literal-str,literal-bytes,group-str,group-nonascii,zero-width,"
         "mapped-sub,cold-ucs4,window-search,rotating-32,bytes-like-match,"
         "split-str,finditer-words,finditer-markers,finditer-first,"
-        "scanner-words"
+        "scanner-words,early-stop-finditer,early-stop-scanner"
     ),
 }
 

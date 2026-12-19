@@ -92,6 +92,17 @@ class Form(NamedTuple):
     patterns: tuple = ()
     mutable: bool = False
     window: tuple | None = None
+    document: object = None
+
+
+# The early-stop forms' document: 2,100 matches two bytes apart, then 8 MiB
+# with no match, so a caller that stops at the 2,100th match leaves a long
+# suffix that a look-ahead search must not scan.
+EARLY_STOP_PULLS = 2100
+
+
+def early_stop_document():
+    return b"a " * EARLY_STOP_PULLS + b"x" * (8 * 1024 * 1024)
 
 
 FORMS = {
@@ -162,6 +173,17 @@ FORMS = {
     "finditer-markers": Form(storage="bytes", pattern=rb"\w+", op="finditer"),
     "finditer-first": Form(storage="bytes", pattern=rb"\S+", op="first"),
     "scanner-words": Form(storage="bytes", pattern=rb"\S+", op="scanner"),
+    # A caller that stops at the last match of a document whose suffix has no
+    # more: the refill that takes the remaining matches must not go on to
+    # scan the suffix for one nobody asked for.
+    "early-stop-finditer": Form(
+        storage="bytes", pattern=rb"a", op="stop-finditer",
+        document=early_stop_document,
+    ),
+    "early-stop-scanner": Form(
+        storage="bytes", pattern=rb"a", op="stop-scanner",
+        document=early_stop_document,
+    ),
 }
 
 class Call(NamedTuple):
@@ -175,6 +197,8 @@ def make_document(form):
     """Build the form's document. A new object every call: only the
     point decides whether to reuse it, which is what makes the `fresh`
     forms cold."""
+    if form.document is not None:
+        return form.document()
     if form.storage == "bytes":
         text = suite.regime_text("bytes", DOC_CHARS, token=form.token)
         return bytearray(text) if form.mutable else text
@@ -291,6 +315,18 @@ def build(form):
             while scanner.search() is not None:
                 n += 1
             return n
+    elif form.op == "stop-finditer":
+        def one(doc):
+            it = rx.finditer(doc)
+            for _ in range(EARLY_STOP_PULLS - 1):
+                next(it)
+            return next(it)
+    elif form.op == "stop-scanner":
+        def one(doc):
+            scanner = rx.scanner(doc)
+            for _ in range(EARLY_STOP_PULLS - 1):
+                scanner.search()
+            return scanner.search()
     else:
         sub = rx.sub
 
