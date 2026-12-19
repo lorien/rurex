@@ -359,7 +359,11 @@ Outside tests, `unsafe` is confined to:
   `str_surrogatepass`, `WindowIdx::extract` and `unmatched_text`.
 - `src/match_.rs`: `PyUnicode_Substring` in `Match::group_value`, and the
   method descriptors of `Match.start` and `Match.end` (`offset_call`,
-  below).
+  below); and `impl Drop for Match` (two `ManuallyDrop::take` and
+  `Python::assume_attached`), which releases `re` and `string` without
+  `Py::drop`'s attach check. So a `Match` is dropped only while attached,
+  which a debug build asserts, and is never built, moved into or dropped
+  inside a detached `py.detach` or `maybe_detach` closure.
 
 A pyclass must not need more than 16-byte alignment, so over-aligned state
 (an `Engine`) sits behind a `Box`.

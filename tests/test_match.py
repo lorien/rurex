@@ -681,3 +681,20 @@ def test_expand_keeps_a_lone_surrogate_in_a_group_or_template():
             theirs.value.pos,
             theirs.value.pattern,
         ), tpl
+
+
+@pytest.mark.parametrize("pattern", ["\\w+", b"\\w+"], ids=["str", "bytes"])
+def test_match_releases_its_pattern_and_string(pattern):
+    # A Match owns one reference to its pattern and one to the searched
+    # string; freeing it must return both. The string is built at run
+    # time: a compile-time constant can be immortal, with a fixed count.
+    string = "a" * int("40")
+    if isinstance(pattern, bytes):
+        string = string.encode()
+    pattern = rurex.compile(pattern)
+    before = (sys.getrefcount(pattern), sys.getrefcount(string))
+    matches = [pattern.search(string) for _ in range(3)]
+    assert sys.getrefcount(pattern) == before[0] + 3
+    assert sys.getrefcount(string) == before[1] + 3
+    del matches
+    assert (sys.getrefcount(pattern), sys.getrefcount(string)) == before

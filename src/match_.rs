@@ -1,5 +1,6 @@
 //! The `Match` type returned by the matching methods.
 
+use std::mem::ManuallyDrop;
 use std::sync::Arc;
 
 use pyo3::exceptions::{PyIndexError, PyTypeError};
@@ -147,8 +148,10 @@ impl<'a, 'py> FromPyObject<'a, 'py> for GroupArg {
 /// conversion work happens after construction.
 #[pyclass(name = "Match", module = "rurex", frozen)]
 pub struct Match {
-    re: Py<Regex>,
-    string: Py<PyAny>,
+    // `ManuallyDrop`: released in `Drop for Match`, without `Py::drop`'s
+    // thread-local attach check.
+    re: ManuallyDrop<Py<Regex>>,
+    string: ManuallyDrop<Py<PyAny>>,
     pos: usize,
     /// The effective `endpos`, fixed when the match is built, as `re`
     /// does: clamped to the haystack length, which is the value when no
@@ -164,6 +167,28 @@ pub struct Match {
     bytes_mode: bool,
 }
 
+impl Drop for Match {
+    fn drop(&mut self) {
+        // A detached thread has no current thread state. The stable
+        // ABI has no such query, so the abi3 build skips the check.
+        #[cfg(not(feature = "abi3"))]
+        debug_assert!(
+            !unsafe { pyo3::ffi::compat::PyThreadState_GetUnchecked() }.is_null(),
+            "Match dropped while detached from the interpreter"
+        );
+        // SAFETY: every `Match` is dropped with the thread attached:
+        // by `tp_dealloc`, or as an unconverted value in code holding
+        // `Python<'_>`. A `Match` must never be built, moved into or
+        // dropped inside a detached closure. Each field is taken
+        // exactly once, here.
+        unsafe {
+            let py = Python::assume_attached();
+            drop(ManuallyDrop::take(&mut self.re).into_bound(py));
+            drop(ManuallyDrop::take(&mut self.string).into_bound(py));
+        }
+    }
+}
+
 impl Match {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -176,8 +201,8 @@ impl Match {
         bytes_mode: bool,
     ) -> Self {
         Match {
-            re,
-            string,
+            re: ManuallyDrop::new(re),
+            string: ManuallyDrop::new(string),
             pos,
             endpos,
             spans_py,
