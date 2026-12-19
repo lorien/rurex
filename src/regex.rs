@@ -3318,12 +3318,14 @@ struct Ahead {
 const AHEAD_MAX_MATCHES: usize = 1024;
 
 /// A refill stops asking for more matches once its scan has progressed this
-/// many bytes past the end of the first match it found. This bounds how many
-/// matches are buffered past the first, not the scan: the search in progress
-/// when the cap is reached still runs to its match or to the end of the
-/// window, because truncating its input would change what `$`, `\b` and
-/// greedy ends match. That search is the one a caller that stops early can
-/// waste, and only a refill that released the GIL runs it.
+/// many bytes past the end of the first match it found, and no search after
+/// the first starts a match past that mark (see `scan_ahead`'s probe). For a
+/// pattern that needs no look-ahead past the end of a match, a caller that
+/// stops early therefore pays for at most the mark's worth of text it did
+/// not ask for. A pattern that reads on after a match (`a.*z|a`) or a retry
+/// that fails after a long read (`|[^z]*z`) is not bounded by bytes, only by
+/// matches. The first search is the caller's own and is not bounded; only a
+/// refill that released the GIL looks ahead.
 const AHEAD_MAX_BYTES: usize = 64 * 1024;
 
 /// A match found ahead: where group 0 ends in the engine's bytes, and the
@@ -3369,12 +3371,42 @@ impl Ahead {
 
 /// Search from `scan` until `batch` matches are found, the scan has
 /// progressed [`AHEAD_MAX_BYTES`] past the first match's end (checked before
-/// each search, so the last search may run further), or no match is left.
-/// Each match goes to `emit` as the engine found it, in byte offsets. Returns
-/// whether the end was reached and how far the scan progressed: the end of
-/// the last match. An empty match leaves `scan` where it was (the retry
-/// stands in for the move), so the cap reads this position instead. The
-/// caller's position is not touched.
+/// each search), a probe finds no match before that mark, or no match is
+/// left. Each match goes to `emit` as the engine found it, in byte offsets.
+/// Returns whether the end was reached and how far the scan progressed: the
+/// end of the last match, or the mark when a probe found no match before it
+/// (the next search reads at least that far, and the refill that follows it
+/// must release the GIL like any capped one). An empty match leaves `scan`
+/// where it was (the retry stands in for the move), so the cap reads this
+/// position instead. The caller's position is not touched.
+///
+/// The first search is the one the caller asked for and runs to its match or
+/// to the end of the window. A later one must not run on past the mark
+/// `limit`, [`AHEAD_MAX_BYTES`] past the first match's end (a window that ends
+/// before it needs no check), so it starts only when a match is known to
+/// start before `limit`, from `probe(at, limit)`: whether a match lies
+/// inside `hay[at..limit]`. Then its match starts before `limit`, and for a
+/// pattern that needs no look-ahead past the end of a match it reads at most
+/// that far plus the match's own length. A pattern that reads on after a
+/// match is found (`a.*z|a`, whose DFA lives until the end of the line or the
+/// window) is not bounded by bytes, and neither is the pending retry, which
+/// runs before the probe (`|[^z]*z` with no `z`); there the bound is per
+/// match: a refill takes at most as many matches as the refills before it
+/// found. Only the answer is used, never a match from the cut span:
+/// truncating the input changes what `$`, `\b` and alternations such as
+/// `abc|a` match. A "no" ends the batch without ending the scan, since
+/// stopping only defers the work to the next pull.
+///
+/// A match inside `hay[x..limit]` serves every search that starts at or
+/// before `x`, so one probe of the later half of the span from where a search
+/// starts to the mark covers the searches up to there, where one probe per
+/// search would scan each gap twice. The next uncovered search probes the
+/// later half of what is left, so a scan makes about one probe per halving
+/// of the span instead of one per match. A probe of a half that holds no
+/// match ends this, and each later search is probed from where it starts.
+/// The pending retry runs before the probe, as in `cpython_step`: it is
+/// anchored at the empty match, and the probe starts where the unanchored
+/// search would.
 #[allow(clippy::too_many_arguments)]
 fn scan_ahead(
     hay: &[u8],
@@ -3382,19 +3414,44 @@ fn scan_ahead(
     mut pending: Option<usize>,
     batch: usize,
     retry: Option<&RetryEngine>,
+    mut probe: impl FnMut(usize, usize) -> bool,
     mut search: impl FnMut(usize) -> Option<Spans>,
     mut advance: impl FnMut(usize) -> usize,
     mut emit: impl FnMut(Spans),
 ) -> (bool, usize) {
     let mut progress = pending.unwrap_or(scan);
     let mut first_end: Option<usize> = None;
+    // Searches that start at or before this need no probe.
+    let mut covered_to: Option<usize> = None;
+    let mut halves_end = false;
     for _ in 0..batch {
-        if first_end.is_some_and(|end| progress > end.saturating_add(AHEAD_MAX_BYTES)) {
+        let limit = first_end.map(|end| end.saturating_add(AHEAD_MAX_BYTES));
+        if limit.is_some_and(|limit| progress > limit) {
             break;
         }
-        let Some(spans) = cpython_step(hay, scan, &mut pending, &mut search, retry, &mut advance)
-        else {
-            return (true, progress);
+        let spans = match step_source(hay, scan, &mut pending, retry, &mut advance) {
+            StepSource::Retry(spans) => spans,
+            StepSource::Search(at) => {
+                if let Some(limit) = limit.filter(|&limit| limit < hay.len())
+                    && covered_to.is_none_or(|x| at > x)
+                {
+                    let half = at + limit.saturating_sub(at) / 2;
+                    if !halves_end && at < half {
+                        if probe(half, limit) {
+                            covered_to = Some(half);
+                        } else {
+                            halves_end = true;
+                        }
+                    }
+                    if covered_to.is_none_or(|x| at > x) && !(at <= limit && probe(at, limit)) {
+                        return (false, limit);
+                    }
+                }
+                let Some(spans) = search(at) else {
+                    return (true, progress);
+                };
+                spans
+            }
         };
         let (_, end) = spans[0].expect("group 0 always matches");
         pending = advance_after(&spans, &mut scan);
@@ -3544,6 +3601,7 @@ impl ScanCursor {
                             pending,
                             batch,
                             retry,
+                            |at, limit| search.is_match_within(hay, at, limit),
                             |at| spans_at_text(search, locs, hay, at),
                             |p| next_boundary(s, p),
                             |mut spans| {
@@ -3580,6 +3638,7 @@ impl ScanCursor {
                             pending,
                             batch,
                             retry,
+                            |at, limit| search.is_match_within(hay, at, limit),
                             |at| spans_at_bytes(search, locs, hay, at),
                             |p| p + 1,
                             |mut spans| {

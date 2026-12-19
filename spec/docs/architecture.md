@@ -133,12 +133,39 @@ stored program.
   fewer when its scan has progressed 64 KiB past the end of its first match.
   Progress is the end of the last match found, so a pattern of empty matches
   (`\b`, `x*`, `(?m)^`), which leaves the scan position where it was, is
-  bounded and gated like any other. The 64 KiB cap stops further searches; the
-  search under way when it is passed still runs to its match or to the end of
-  the window, because cutting its input short would change what `$` and `\b`
-  see (a bounded search would change leftmost-first results at its limit, as
-  `ab|a` and `a.*b` show). That search is the most a caller that stops early
-  can waste, and it follows a refill that released the GIL. The cursor's own
+  bounded and gated like any other. The first search of a refill is the
+  caller's own and runs to its match. A later search starts only when a match
+  is known to start before the 64 KiB mark (the first match's end plus 64
+  KiB; a window that ends before the mark needs no check). `scan_ahead` asks
+  for that with a probe: an earliest-match search of a span ending at the
+  mark, over the whole haystack so `^`, `$` and `\b` read the text past it
+  (`Search::is_match_within`). A match inside `[x, mark)` serves every search
+  that starts at or before `x`, so the probe covers the later half of the
+  span from where a search starts to the mark, and the next uncovered search
+  probes the later half of what is left: about one probe per halving, not
+  one per match, which would scan every gap twice. A half with no match ends
+  that, and each later search is probed from where it starts. A miss ends the
+  batch and not the scan, and the refill reports the mark as covered, so the
+  next pull searches from the cursor with the GIL released (the search it
+  runs reads on for 64 KiB at least); a hit means the search finds a match
+  starting before the mark. Only the yes or no is used,
+  never a match from the cut span, because a search cut short returns other
+  matches than the unbounded one (`abc|a` cut inside `abc` returns `a`;
+  `a.*b` and `$` change too). For a pattern that
+  needs no look-ahead past the end of a match, a caller that stops early
+  therefore wastes the search of at most 64 KiB past its first match, the
+  probes over the same text and the length of the last match, and never the
+  suffix of the window. Other patterns are bounded per match, not per byte:
+  once a match is found a leftmost-first search reads until its automaton
+  dies, so `a.*z|a` over `"a " * N + "x" * 8 MiB` reads to the end of the
+  window on every search, and the retry that runs before the probe is
+  anchored but unbounded too (`|[^z]*z` with no `z`). What stays bounded is
+  the number of matches: a refill takes at most as many as the refills
+  before it found, so a caller that stops after `n` matches has paid for at
+  most `2n`.
+  After an empty match the pending retry runs first, as in `cpython_step`,
+  and the probe starts where the unanchored search would, so a retry that
+  matches costs no probe. The cursor's own
   position moves only when a match is taken, so the scanner's `match` drops
   the buffer and runs from the cursor.
   Each pull borrows the iterator mutably (`borrow_scan`): a thread that finds

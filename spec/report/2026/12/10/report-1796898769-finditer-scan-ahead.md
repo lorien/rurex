@@ -41,8 +41,9 @@ Resolution: AC1 and AC2 as written. AC3: the decision is recorded in `spec/docs/
   `match`; after an empty match the retry for a non-empty one runs first)
   and builds the `Match` from it, with no buffer. A refill that releases the
   GIL takes as many matches as were found so far, up to 1024 (asking for no more once its scan
-  has progressed 64 KiB past the first; the search under way still runs to
-  its match or the end of the window), and the GIL is released only once
+  has progressed 64 KiB past the first, and probing before each later
+  search so that none runs past that mark; see the 2026-12-19 review), and
+  the GIL is released only once
   the scan has covered the 4 KB gate. The scanner's `match` drops the
   buffer and runs from the cursor, which moves only when a match is taken.
   `re.Scanner.scan` uses the same cursor.
@@ -76,7 +77,7 @@ Resolution: AC1 and AC2 as written. AC3: the decision is recorded in `spec/docs/
   tens of MB with it held). `scan_ahead` now tracks `progress`, the end of
   the last match, starting from the retry position when one is pending, and
   uses it for the cap and for the bytes the refill covered.
-  `test_sparse_zero_width_matches_release_the_gil_and_stop_at_the_cap`
+  `test_sparse_zero_width_matches_release_the_gil_and_stop_at_the_probe`
   (`(?m)^` and `(?m)$`, 40 lines of 100,000 bytes, finditer and scanner)
   failed on 1906284 with `assert 0 == 20` (`detached`; no refill ever
   released the GIL) and passes. (2) A refill that held the GIL still
@@ -94,15 +95,83 @@ Resolution: AC1 and AC2 as written. AC3: the decision is recorded in `spec/docs/
   the first refill that releases the GIL, after 513 pulls on the dense
   workload, takes 513 matches, not 1). Unchanged: the 4 KB threshold, the
   1024 and 64 KiB caps, and no bounded-span search, which would change
-  leftmost-first results at its limit. A caller that stops early can still
-  waste at most one search, and only after a refill that released the GIL.
+  leftmost-first results at its limit. A caller that stops early could
+  still waste one search, and only after a refill that released the GIL;
+  the 2026-12-19 review replaced that search with the probe below.
   `test_two_pulls_over_sparse_text_run_two_searches_and_no_release`
   (`finditer` and scanner) failed on 1906284 with `assert 3 == 2` (`searched`)
   and passes, and `test_pulls_hold_the_gil_and_search_once_until_the_gate_opens`
   failed there with `assert (2, 0) == (1, 0)`. The old comment that a
   caller stopping early had paid at most twice what it took counted
   matches, not work.
-- `tests/test_scan_ahead.py` (202 tests): `finditer` and the scanner equal
+- Review of PR #123 (2026-12-19), one blocker: the last search of a refill
+  that released the GIL could still run to the end of the window. The 64 KiB
+  cap was read before each search, so `rx = rurex.compile(rb"a")`, `it =
+  rx.finditer(b"a " * 2100 + b"x" * (8 * 1024 * 1024))` and 2,100 pulls made
+  the refill after the gate take the last 52 matches and then scan the 8 MiB
+  suffix for a 2,101st that the caller never asked for (the reviewer
+  measured +126% wall for `finditer` and +156% for the scanner against the
+  base, about +11% instructions). `scan_ahead` now checks every search
+  after the refill's first with `probe(at, limit)`
+  (`Search::is_match_within`, an `Input::earliest(true)` half search of
+  `[at, limit)` over the whole haystack), with `limit` the first match's end
+  plus 64 KiB; a window that ends before it needs no probe. Only the yes or
+  no is used: a search cut at `limit` returns other matches than the
+  unbounded one (`abc|a`, `a.*b`, `$`), so a match from the cut span is
+  never taken. A "no" ends the batch without marking the scan exhausted, so
+  the next pull searches from the cursor; a "yes" means the unbounded search
+  finds a match starting before `limit`. The pending retry runs first (`step_source`, as in
+  `cpython_step`) and the probe starts at the position the unanchored search
+  would, because a probe from the retry position always hits the empty match
+  that armed it. A probe per search was measured first and was too
+  expensive: it scans every gap twice (see Evidence). A match inside `[x,
+  limit)` serves every search that starts at or before `x`, so the probe
+  covers the later half of the span from where a search starts to the mark
+  and the next uncovered search probes the later half of what is left, one
+  probe per halving instead of one per match; a half with no match ends
+  that and the later searches are probed one by one.
+  Review of the probe, fixed the same day: (1) a probe miss returned the end
+  of the last match as progress, so the refill recorded `covered` = 102 for
+  the repro and the 2,101st pull ran `step_one` over the 8 MiB suffix with
+  the GIL held (before the probe a capped refill always covered 64 KiB or
+  more). A miss now returns `limit`: it proves the next search reads at
+  least that far, so the next pull refills detached with its first search
+  unbounded. `test_a_stop_before_the_last_match_does_not_search_the_suffix`
+  asserts `detached == 1` for that pull; it failed with `assert 0 == 1` on
+  the tree with the probe and passes. (2) The mark tests were two bytes
+  off: a held pull adds its match's end minus where it began, so `"a " * n`
+  opens the gate after 2,049 pulls and the refill's first match is the
+  2,050th, ending at 4,099 (`HEAD` and `MARK` fixed; the repro's refill
+  takes the last 51 matches, not 52). With the old constants only the `é`
+  variant reached the half-miss, per-search and miss paths, and the
+  window test's `limit` was past `endpos` for every delta, so it never
+  probed. A throwaway counter on the built extension now shows every
+  variant reaching the half hit, half miss, per-search hit and stop paths
+  (ascii 434/88/376/118, bytes the same, wide 322/124/496/126), and the
+  window test probing for `endpos` above the mark (56/12/4/16). (3) The
+  comment in the sparse test said the capped refill held the first plus
+  nine matches; the matches are 8,112 bytes apart, so it holds the first
+  plus eight. (4) The byte bound is qualified in the code, `api.md` and
+  `architecture.md`: it holds for a pattern that needs no look-ahead past a
+  match's end. After a probe hit a leftmost-first search reads until its
+  automaton dies (`a.*z|a` over `"a " * N + "x" * 8 MiB` reads to the end on
+  every search), and the retry that runs before the probe is unbounded too
+  (`|[^z]*z` with no `z`); there the bound is per match, at most twice the
+  matches the caller takes.
+  `test_a_stop_before_the_last_match_does_not_search_the_suffix`
+  (`finditer` and scanner) failed on 9470b0e with `assert 2101 == 2100`
+  (`searched`) and passes. `test_matches_around_the_lookahead_mark_equal_re`
+  (11 patterns, `str` ASCII, `str` with non-ASCII text and `bytes`, tokens
+  placed across the mark and 10,000 and 30,000 bytes before it, `finditer`
+  and scanner) and `test_a_window_ending_near_the_lookahead_mark_equals_re`
+  (`endpos` within 2 bytes of the mark) equal `re`; they pass on 9470b0e
+  too, since the probe must not change results. A throwaway counter on the
+  built extension showed the tests reach the half probe (729 hits, 139
+  misses) and the stop (160). The zero-width sparse test now expects 39
+  refills for `(?m)^` and `(?m)$` (it expected 20): the matches are 100 KB
+  apart, so the probe after a refill's first match finds none within 64 KiB
+  and no refill buffers a second.
+- `tests/test_scan_ahead.py` (521 tests): `finditer` and the scanner equal
   `re` on 12 patterns (zero-width included) in `str` and `bytes`, on
   windows, on `bytes`/`bytearray`/`memoryview`, on partly drained
   iterators, on random interleaved `search`/`match` runs and on a snapshot
@@ -177,6 +246,45 @@ matches / 4 KiB with no ramp: `next(finditer)` x 2000 took 15.5 ms instead of
 0.5 ms, and the first-refill detach made it 13.6 ms instead of 2.0 ms at 4
 threads, which is why the one-match refill and the coverage gate exist.
 
+Review of 2026-12-19 (macOS M-series, Python 3.15, release builds from a
+shared `CARGO_TARGET_DIR` with `touch src/*.rs` before each tree and the
+`.so` md5 values compared). `base` is 9470b0e, `per search` is the first
+version of the probe (one per search), `final` is the halving probe. Wall
+rows are `ab.py --bench synthetic --samples 4` medians of the paired ratio
+(negative = faster than base); the new forms are `early-stop-finditer` and
+`early-stop-scanner` (pattern `a`, `b"a " * 2100 + b"x" * 8 MiB`, 2,100
+pulls, checksum of the last match). Instruction rows are retired
+instructions per call, 1 thread, from `/usr/bin/time -l` at 20 and 100
+iterations with the difference divided by 80 (`ab.py --instructions` needs
+`perf`):
+
+| form | instr base | per search | final | wall 1t per search / final | 4t | 8t |
+|---|---:|---:|---:|---:|---:|---:|
+| `early-stop-finditer` | 28.14M | 16.06M | 16.26M | -36.4% / -36.0% | -2.1% / -2.1% | -0.6% / -2.5% |
+| `early-stop-scanner` | 28.41M | 16.14M | 16.15M | -34.0% / -34.3% | -2.1% / -2.9% | -2.1% / -3.2% |
+| `finditer-words` | 618.96M | 672.75M | 625.52M | +5.7% / -0.4% | +0.0% / -0.6% | -0.4% / -0.8% |
+| `finditer-markers` | 33.30M | 50.33M | 33.78M | +75.1% / +1.7% | +64.7% / +1.3% | +26.1% / +4.4% |
+| `finditer-first` | ~0 | ~0 | ~0 | -2.1% / +0.2% | +7.4% / -1.6% | +13.5% / +3.9% |
+| `scanner-words` | 653.67M | 705.85M | 657.61M | +6.0% / -0.4% | -0.6% / -1.0% | +1.3% / -0.9% |
+
+The `per search` column is why the halving exists: a probe before every
+search scans each gap twice, so a loop whose time is the engine's
+(`finditer-markers`, a match every 370 B) paid +51% instructions and +65-75%
+wall at 1 and 4 threads, and a dense loop paid +8% instructions. The final
+probe costs +0.6% to +1.4% instructions on the three full loops, wall within
+the run's noise at 1, 4 and 8 threads (the 8-thread `finditer-markers` and
+`finditer-first` intervals include 0; no layout floor was measured, so a
+delta of a few percent is not a result), and the multi-thread gain over the
+tree before scan-ahead is kept (same wall as 9470b0e at 4 and 8 threads on
+the full loops). The early-stop forms fall 35% in wall at 1 thread; at 4 and
+8 threads the call is dominated by pulling 2,100 `Match` objects under the
+GIL, so the suffix scan is hidden (-2% to -3%). Against the base before
+scan-ahead (8b5c28b), a 2,100-pull loop on this document takes 245-249 us,
+9470b0e 360 us and the final tree 264 us (+7%: by construction the probes
+read up to about 96 KiB with the GIL released, and the refill detaches
+once; the two were not separated); retired
+instructions on a plain loop script are equal to 8b5c28b's within 2%.
+
 `detached` over a 400 KB `bytes` haystack with 69,583 matches: 0 -> 66.
 `count`: 1, unchanged. `next(finditer)`: 0, `searched` 1.
 
@@ -215,6 +323,24 @@ mismatch on 3.14.7 and on 3.14.2t.
   path, `match_from` and `ScanCursor::match_here`; `finditer` and
   `search` go through `step_one` (the pulls that hold the GIL, which
   `match_here` also runs) and `refill`.
+- `spec/docs/architecture.md:153` and `spec/docs/api.md:140` — "a caller
+  that stops early wastes at most 64 KiB of search past the first match,
+  the probes over it and the last match's length, and never the suffix":
+  `scan_ahead`, `Search::is_match_within` and `AHEAD_MAX_BYTES` in
+  `src/regex.rs` and `src/engine_cache.rs`;
+  `test_a_stop_before_the_last_match_does_not_search_the_suffix` counts
+  `searched == 2100` after the reviewer's repro (2101 on 9470b0e); the
+  qualification that `a.*z|a` is not bounded by bytes: `finditer` over
+  `b"a " * 3000 + b"x" * 8 MiB` takes 528 ms for 3,000 matches against 0.5
+  ms for `a`, so every search reads the suffix; the
+  claim that a cut search changes results (`abc|a`, `a.*b`) is the one
+  already checked below. The sentence "the search for the extra ones can
+  run to the end of the text" in `api.md` is gone: searched `rg -n "end of
+  the (text|window)" spec/docs`, which leaves only the held-GIL pull
+  (`architecture.md:122`, true: that pull searches for one match).
+- `spec/docs/testing.md:34` — the cost-guard list now names a stop before
+  the last match that does not search the suffix: the test
+  `test_a_stop_before_the_last_match_does_not_search_the_suffix`.
 - `spec/docs/architecture.md:116` — the scan-ahead rules (a pull that
   holds the GIL searches for one match; one that releases it takes as many
   matches as were found so far, up to 1024; 64 KiB cap on progress, zero-width
@@ -224,7 +350,7 @@ mismatch on 3.14.7 and on 3.14.2t.
   `ScanCursor::fill` and `scan_ahead` in `src/regex.rs`;
   `test_pulls_hold_the_gil_and_search_once_until_the_gate_opens`,
   `test_two_pulls_over_sparse_text_run_two_searches_and_no_release`,
-  `test_sparse_zero_width_matches_release_the_gil_and_stop_at_the_cap`. A
+  `test_sparse_zero_width_matches_release_the_gil_and_stop_at_the_probe`. A
   bounded search changes leftmost-first results (checked on the built
   extension: `ab|a` on `ab` is `(0, 2)` and `(0, 1)` with `endpos=1`; `a.*b`
   on `axxb` is `(0, 4)` and no match with `endpos=3`).
@@ -261,6 +387,10 @@ mismatch on 3.14.7 and on 3.14.2t.
   `scanner-words`: checked against `benchmarks/synthetic.py:FORMS` (the four
   names, ops `finditer`, `first` and `scanner`). The tables come from a
   local script on other documents, so no command here reproduces them.
+- `spec/docs/dev.md:260` — the two early-stop forms: read
+  `benchmarks/synthetic.py:FORMS` and `build` (checksum `match` at
+  `(4198, 4199)`); `tests/test_bench_harness.py` pins the registry, the
+  document and the checksum.
 - `spec/docs/dev.md:256` — the four new `synthetic.py` forms — read
   `benchmarks/synthetic.py:FORMS` and ran `synthetic.build` on each
   (checksums `count` 50,656 / 1,267, `match`); `pytest
@@ -274,6 +404,17 @@ mismatch on 3.14.7 and on 3.14.2t.
   `split`/`sub`/`match` statement, and `architecture.md:320`, the
   `extract::<&str>` fetch, which runs per refill, per pull that holds the
   GIL and per match.
+
+Re-measured after the review fixes (final tree, same builds and method as
+above; item 1 changes only what follows a probe miss). Instructions per call
+at 1 thread, base / final: `early-stop-finditer` 28.34M / 16.17M,
+`early-stop-scanner` 28.36M / 16.22M, `finditer-words` 618.82M / 626.31M
+(+1.2%), `finditer-markers` 33.28M / 33.82M (+1.6%), `scanner-words`
+653.68M / 658.32M (+0.7%); the numbers before the fix were within 0.5% of
+these. Wall against 9470b0e, 4 / 8 threads: `early-stop-finditer` -2.1% /
+-2.7%, `early-stop-scanner` -2.5% / -3.0%, `finditer-words` -0.7% / -0.2%,
+`finditer-markers` +1.5% / +3.0% (intervals [-0.4, +2.1] and [+1.5, +8.7]);
+the markers delta is a few percent and no layout floor was measured.
 
 ### Spec amendments
 
@@ -307,6 +448,13 @@ mismatch on 3.14.7 and on 3.14.2t.
   one search and no buffer (15.78, wall back at the batched level; a
   runtime flag instead of the const generic gave 16.3). Within noise of the
   batched path on every row.
+- [open] `ab.py --instructions` needs `perf` (Linux), so the 2026-12-19
+  instruction columns came from `/usr/bin/time -l` by hand at two iteration
+  counts. A macOS path in the driver would make the claim reproducible.
+- [open] A caller that stops early still pays up to about 96 KiB of probe
+  reading and one GIL detach after the gate opens (+7% on the early-stop
+  loop against 8b5c28b). A smaller mark would cut it and keep fewer matches
+  per batch; not measured.
 - [open] Free-threaded builds do not scale dense `finditer` loops (0.6x at
   4 threads with or without the change): the cost is per-`Match`
   allocation, not the scan. Belongs to ticket 18.

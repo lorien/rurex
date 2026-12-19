@@ -275,6 +275,24 @@ impl<'a> Search<'a> {
             .is_some()
     }
 
+    /// Whether a match lies inside `hay[at..limit]`. Only that span is
+    /// searched; look-around (`^`, `$`, `\b`) still reads the whole
+    /// haystack. Say "yes" or "no" only: a search cut at `limit` can return
+    /// a different match than the unbounded one (`abc|a`), so its match is
+    /// not one to use. `at <= limit <= hay.len()` is required.
+    #[inline]
+    pub fn is_match_within<H: AsRef<[u8]> + ?Sized>(
+        &self,
+        hay: &H,
+        at: usize,
+        limit: usize,
+    ) -> bool {
+        let input = Input::new(hay.as_ref()).span(at..limit).earliest(true);
+        self.re
+            .search_half_with(&mut self.cache.borrow_mut(), &input)
+            .is_some()
+    }
+
     /// The leftmost-first match at or after `at`. `at` must not exceed
     /// the haystack length.
     #[inline]

@@ -138,11 +138,14 @@ translated to engine byte offsets internally.
   After that it scans ahead of the caller (as many matches as it has found
   so far, up to 1024) and releases the GIL once per batch, not once per
   match. A caller that stops early has found at most twice the matches it
-  took; the search for the extra ones can run to the end of the text, but
-  only after the GIL was released. The
-  scan reads a snapshot of a bytes-like `text` made at creation, so a
-  later write is not seen. The cold `str` transcode at creation can
-  release the GIL too.
+  took. For a pattern that needs no look-ahead past a match's end, the
+  search for the extra ones starts no match more than 64 KiB past the end of
+  the first match of its batch, so it does not read the rest of the text; a
+  pattern that reads on after a match (`a.*z|a`) can still read to the end
+  of the text for each match. This happens only after the GIL was released.
+  The scan reads a snapshot of a bytes-like `text` made at
+  creation, so a later write is not seen. The cold `str` transcode at
+  creation can release the GIL too.
 - `count(text, pos=0, endpos=None) -> int` — the number of matches in
   the window, exactly `len(finditer(text, pos, endpos))` and therefore
   `len(findall(...))`: same window, same left-to-right advancement,

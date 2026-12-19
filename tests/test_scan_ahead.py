@@ -241,10 +241,11 @@ def test_sparse_matches_release_the_gil_once_per_batch(counted, loop):
     work = counted(lambda: loop(p, data))
     # 60 matches 8,112 bytes apart. The first refill holds the GIL and takes
     # one match; it covered more than 4 KB, so every later one releases it.
-    # Their sizes are 1, 2, 4 and 8 (the matches found so far), then 10 for
+    # Their sizes are 1, 2, 4 and 8 (the matches found so far), then 9 for
     # four refills (the cap stops the 16-match refill after the first plus
-    # the nine that start within 64 KiB of its end), then the last 4: ten
-    # refills, nine of them detached.
+    # the eight that end within 64 KiB of its end: a ninth would start
+    # 8,112 bytes on, past the mark), then the last 8: ten refills, nine of
+    # them detached.
     assert work["searched"] == 61
     assert work["detached"] == 9
 
@@ -286,13 +287,14 @@ def test_pulls_hold_the_gil_and_search_once_until_the_gate_opens(counted):
 
 @pytest.mark.parametrize("loop", LOOPS)
 @pytest.mark.parametrize("pattern", [rb"(?m)^", rb"(?m)$"])
-def test_sparse_zero_width_matches_release_the_gil_and_stop_at_the_cap(
+def test_sparse_zero_width_matches_release_the_gil_and_stop_at_the_probe(
     counted, loop, pattern
 ):
     # 40 lines of 100,000 bytes: a zero-width match at each line start (or
     # end), 100 KB apart. An empty match does not move the scan position, so
     # the cap and the 4 KB gate must read the progress of the scan instead:
-    # the matches are 100 KB apart, so no refill buffers more than two.
+    # the matches are 100 KB apart, so the probe after a refill's first match
+    # finds none within 64 KiB and no refill buffers a second.
     data = (b"x" * 100_000 + b"\n") * 40
     p = rurex.compile(pattern)
     work = counted(lambda: loop(p, data))
@@ -300,10 +302,10 @@ def test_sparse_zero_width_matches_release_the_gil_and_stop_at_the_cap(
     assert matches == 41
     # `^` matches at 0, covering nothing, so the first two pulls hold the GIL
     # (the second covers the gate); `$` matches at 100,000, so the first
-    # alone does. Each later refill releases the GIL and stops at the cap
-    # after two matches: 39 matches in 20 refills for `^`, 40 in 20 for `$`.
+    # alone does. Each later refill releases the GIL for one match, except
+    # the last of `$`, which has a byte left to scan: 39 refills for both.
     assert work["searched"] == matches
-    assert work["detached"] == 20
+    assert work["detached"] == 39
 
 
 @pytest.mark.parametrize("make", ["finditer", "scanner"])
@@ -320,6 +322,104 @@ def test_two_pulls_over_sparse_text_run_two_searches_and_no_release(counted, mak
     work = counted(lambda: (pull(), pull()))
     assert work["searched"] == 2
     assert work["detached"] == 0
+
+
+@pytest.mark.parametrize("make", ["finditer", "scanner"])
+def test_a_stop_before_the_last_match_does_not_search_the_suffix(counted, make):
+    # 2,100 matches 2 bytes apart, then 8 MiB with no match. A pull that
+    # holds the GIL adds its match's end minus where it began, so the gate
+    # opens after 2,049 pulls (4,097 bytes) and the refill after it takes the
+    # last 51 matches.
+    # Searching on for a 2,101st would scan the suffix with the GIL released,
+    # for a match the caller who stops at the 2,100th did not ask for. A probe
+    # of the next 64 KiB finds no match and ends the batch instead, so every
+    # search found a match.
+    p = rurex.compile(rb"a")
+    data = b"a " * 2_100 + b"x" * (8 * 1024 * 1024)
+    if make == "finditer":
+        pull = p.finditer(data).__next__
+    else:
+        pull = p.scanner(data).search
+    work = counted(lambda: [pull() for _ in range(2_100)])
+    assert work["searched"] == 2_100
+    assert work["detached"] == 1
+    # The scan did not end: the next pull searches the suffix.
+    def last():
+        try:
+            pull()
+        except StopIteration:
+            pass
+
+    work = counted(last)
+    assert work["searched"] == 1
+    # The probe showed the search reads on for 64 KiB at least, so the refill
+    # for it releases the GIL like any capped one.
+    assert work["detached"] == 1
+
+
+# A pull that holds the GIL adds its match's end minus where it began, so
+# 2,049 matches of "a " cover 4,097 bytes and open the 4 KiB gate. The refill
+# after them takes the 2,050th match first; it ends at 4,099, so its
+# look-ahead mark is MARK. Filler with no match follows, then tokens packed
+# through the bytes around the mark, 7 apart, so that one lies across it
+# whatever its exact place is. A leading `é` shifts every match by 2 bytes
+# and the gate opens one pull earlier, which leaves the first match of the
+# refill ending at 4,099 too. The refill takes 1,024 matches, enough to reach
+# the mark.
+HEAD = "a " * 2_050
+MARK = 4_099 + 64 * 1024
+
+
+@pytest.mark.parametrize("variant", ["ascii", "bytes", "wide"])
+# The tokens lie across the mark, or 10,000 and 30,000 bytes before it: the
+# probe of the later half of the span finds a match in all three, and the
+# probe of the half of what is left finds none in the last.
+@pytest.mark.parametrize("shift", [-3, -2, -1, 0, 1, 2, 3, -10_000, -30_000])
+@pytest.mark.parametrize(
+    ("pattern", "token", "filler"),
+    [
+        # A search cut at the mark would take the shorter alternative.
+        (r"abc|a", "abc", "x"),
+        (r"a(?:bc)?|b", "abc", "x"),
+        # Look-around at the mark reads what lies past it.
+        (r"a|\bz\b", " z ", "x"),
+        (r"a|\Bz\B", "xzx", "-"),
+        (r"(?m)a|z$", "z\n", "x"),
+        (r"(?m)a|^z", "\nz", "x"),
+        # Zero-width matches, which the retry steps over.
+        (r"\b", " z ", "x"),
+        (r"(?m)^", "\n", "x"),
+        (r"(?m)$", "\n", "x"),
+        (r"", "zz", "x"),
+        (r"x*", "zz", "-"),
+    ],
+)
+def test_matches_around_the_lookahead_mark_equal_re(pattern, token, filler, shift, variant):
+    sep = "日" if variant == "wide" else "-"
+    zone = "".join(token if i % 7 == 0 else sep for i in range(80))
+    text = HEAD + filler * (MARK - len(HEAD) - 40 + shift) + zone + filler * (20_000 - shift) + "a"
+    if variant == "wide":
+        text = "é" + text
+    if variant == "bytes":
+        pattern, text = pattern.encode(), text.encode()
+    expected = _items(stdre.compile(pattern).finditer(text))
+    assert _items(rurex.compile(pattern).finditer(text)) == expected
+    assert _drain(rurex.compile(pattern).scanner(text)) == expected
+
+
+@pytest.mark.parametrize("delta", range(-2, 3))
+@pytest.mark.parametrize("pattern", [rb"a|x\z", rb"a|\bz\b", rb"(?m)a|x$", rb"abc|a"])
+def test_a_window_ending_near_the_lookahead_mark_equals_re(pattern, delta):
+    # `endpos` ends the haystack: `\z` and `$` match there, and the probe is
+    # skipped when the window ends before the mark.
+    text = (HEAD + "x" * (MARK - len(HEAD) - 80) + " z abc " * 40 + "x" * 1_000).encode()
+    endpos = MARK + delta
+    ours = rurex.compile(pattern).finditer(text, 0, endpos)
+    theirs = stdre.compile(pattern).finditer(text, 0, endpos)
+    assert _items(ours) == _items(theirs)
+    ours = rurex.compile(pattern).scanner(text, 0, endpos)
+    theirs = stdre.compile(pattern).scanner(text, 0, endpos)
+    assert _drain(ours) == _drain(theirs)
 
 
 @pytest.mark.parametrize("data", [DENSE, DENSE_BYTES], ids=["str", "bytes"])
