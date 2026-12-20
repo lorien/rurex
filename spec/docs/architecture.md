@@ -140,13 +140,19 @@ stored program.
   for that with a probe: an earliest-match search of a span ending at the
   mark, over the whole haystack so `^`, `$` and `\b` read the text past it
   (`Search::is_match_within`). A match inside `[x, mark)` serves every search
-  that starts at or before `x`, so the probe covers the later half of the
-  span from where a search starts to the mark, and the next uncovered search
-  probes the later half of what is left: about one probe per halving, not
-  one per match, which would scan every gap twice. A half with no match ends
-  that, and each later search is probed from where it starts. A miss ends the
-  batch and not the scan, and the refill reports the mark as covered, so the
-  next pull searches from the cursor with the GIL released (the search it
+  that starts at or before `x`, so the first search after the first match
+  probes the last 4 KiB before the mark and, on a miss, the last 8, 16 and 32
+  KiB. A hit at `x` covers every search up to `x`, and the batch ends once
+  the scan has progressed past `x`: up to four far probes a refill instead of
+  one per match, which would scan every gap twice. A refill that stops there,
+  or at a search that an empty match or a multi-byte step carried past `x`
+  (it reports `x`, at least 32 KiB past the first match), has covered at
+  least 32 KiB, so the next pull still releases the GIL. When no far span
+  holds a match, each search is probed from where it starts, one per search,
+  except a search that starts inside a span that missed: it cannot find a
+  match before the mark and ends the batch unprobed. A miss ends the batch
+  and not the scan, and the refill reports the mark as covered, so the next
+  pull searches from the cursor with the GIL released (the search it
   runs reads on for 64 KiB at least); a hit means the search finds a match
   starting before the mark. Only the yes or no is used,
   never a match from the cut span, because a search cut short returns other

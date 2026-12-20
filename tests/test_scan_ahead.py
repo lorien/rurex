@@ -242,10 +242,10 @@ def test_sparse_matches_release_the_gil_once_per_batch(counted, loop):
     # 60 matches 8,112 bytes apart. The first refill holds the GIL and takes
     # one match; it covered more than 4 KB, so every later one releases it.
     # Their sizes are 1, 2, 4 and 8 (the matches found so far), then 9 for
-    # four refills (the cap stops the 16-match refill after the first plus
-    # the eight that end within 64 KiB of its end: a ninth would start
-    # 8,112 bytes on, past the mark), then the last 8: ten refills, nine of
-    # them detached.
+    # four refills (the far probes cover the scan up to 4 or 8 KiB before the
+    # mark, and the batch ends once the scan passes that: the first plus
+    # eight, the last of them found by a search that starts before it), then
+    # the last 8: ten refills, nine of them detached.
     assert work["searched"] == 61
     assert work["detached"] == 9
 
@@ -371,10 +371,15 @@ MARK = 4_099 + 64 * 1024
 
 
 @pytest.mark.parametrize("variant", ["ascii", "bytes", "wide"])
-# The tokens lie across the mark, or 10,000 and 30,000 bytes before it: the
-# probe of the later half of the span finds a match in all three, and the
-# probe of the half of what is left finds none in the last.
-@pytest.mark.parametrize("shift", [-3, -2, -1, 0, 1, 2, 3, -10_000, -30_000])
+# The tokens lie across the mark, or before it where the far probes end: the
+# probe of the last 4 KiB (and of 8, 16 and 32 KiB after a miss) sees them at
+# its end, at its start, inside it, or not at all (40,000 bytes before the
+# mark, which leaves the per-search probes).
+@pytest.mark.parametrize(
+    "shift",
+    [-3, -2, -1, 0, 1, 2, 3]
+    + [-4_096, -8_192, -10_000, -16_384, -30_000, -32_768, -40_000],
+)
 @pytest.mark.parametrize(
     ("pattern", "token", "filler"),
     [

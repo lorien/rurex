@@ -129,7 +129,9 @@ Resolution: AC1 and AC2 as written. AC3: the decision is recorded in `spec/docs/
   covers the later half of the span from where a search starts to the mark
   and the next uncovered search probes the later half of what is left, one
   probe per halving instead of one per match; a half with no match ends
-  that and the later searches are probed one by one.
+  that and the later searches are probed one by one. (The far-end probe of
+  2026-12-20, below, replaced the halving; the description above is what
+  shipped in f3fc8c4.)
   Review of the probe, fixed the same day: (1) a probe miss returned the end
   of the last match as progress, so the refill recorded `covered` = 102 for
   the repro and the 2,101st pull ran `step_one` over the 8 MiB suffix with
@@ -171,7 +173,46 @@ Resolution: AC1 and AC2 as written. AC3: the decision is recorded in `spec/docs/
   refills for `(?m)^` and `(?m)$` (it expected 20): the matches are 100 KB
   apart, so the probe after a refill's first match finds none within 64 KiB
   and no refill buffers a second.
-- `tests/test_scan_ahead.py` (521 tests): `finditer` and the scanner equal
+- Far-end probe (2026-12-20), the shipped design. Halving (f3fc8c4) still
+  cost `finditer-markers` +1.7% wall against 9470b0e: a refill over a
+  sparse 64 KiB window made about log2(matches per window) probes, and a
+  half that held no match left every later search in the tail probed one by
+  one, each rescanning its gap. `scan_ahead` now probes `[limit - T,
+  limit)` for T = 4 KiB, then 8, 16 and 32 KiB after a miss (spans that
+  overlap, so a miss means no match in the whole of `[limit - T, limit)`),
+  once, at the first search after the first match. A hit at `x = limit - T`
+  covers every search that starts at or before `x`, for the same reason as
+  before: a match found inside `[x, limit)` starts at or after `x`, so the
+  unbounded search from `at <= x` finds a match starting no later. The batch
+  then ends once the scan has progressed past `x`, so no search starts in the
+  uncovered tail and none is probed: up to four probes a refill. A refill
+  that stops there covered at least 32 KiB (the gate stays open for the next
+  pull); a search carried past `x` by an empty match or a multi-byte step
+  returns `x`, which is at least 32 KiB past the first match, for the same
+  reason. If all four spans miss, each search is probed from where it
+  starts, as before, except one that starts at or after the start of a span
+  that missed: its span lies inside that span, so it must miss, and the
+  batch ends without the probe. The halving fallback the plan kept is gone,
+  not kept: after overlapping far spans miss, every halving probe
+  `[half, limit)` has `half >= limit - 32 KiB` and would miss too. Soundness
+  as for halving: only the yes or no is used; a probe start inside a
+  character is safe, because the text engine reports no match that starts
+  inside one, so a false yes cannot come from it. Results are unchanged
+  (`re` parity tests). Tests: the mark test now also puts its tokens 4,096,
+  8,192, 10,000, 16,384, 30,000, 32,768 and 40,000 bytes before the mark;
+  a throwaway counter showed every variant reaching a far hit at 4, 8, 16
+  and 32 KiB, the all-miss fallback, per-search hits and stops, and the
+  past-cover return (not in the `str` non-ASCII variant). Rust unit tests of
+  `scan_ahead` with fake `probe` and `search` closures cover the far hit,
+  the doubling, the all-miss fallback with a per-search miss reporting the
+  mark, a window that ends before the mark (no probe), a search that starts
+  past the far range (no far probe, a probe from `at`), the past-cover
+  return (reports `x`, not the end of the last match), and a search inside
+  a span that missed (no probe). Each failed with its branch broken (the
+  `x` return changed to `progress`; the `at <= limit - far` guard removed;
+  the missed-span arm removed; the cap ignoring `covered_to`; linear in
+  place of doubling spans).
+- `tests/test_scan_ahead.py` (686 tests): `finditer` and the scanner equal
   `re` on 12 patterns (zero-width included) in `str` and `bytes`, on
   windows, on `bytes`/`bytearray`/`memoryview`, on partly drained
   iterators, on random interleaved `search`/`match` runs and on a snapshot
@@ -285,6 +326,101 @@ read up to about 96 KiB with the GIL released, and the refill detaches
 once; the two were not separated); retired
 instructions on a plain loop script are equal to 8b5c28b's within 2%.
 
+Wall time, 2026-12-20 (same host, builds and method as above: `touch
+src/*.rs` before each tree, `.so` md5 values different, `ab.py --bench
+synthetic`, medians of the paired ratio, 8 samples, 16 for
+`finditer-markers` and `finditer-first`). The floor is an A/A of f3fc8c4
+against itself rebuilt with `-C llvm-args=-align-all-functions=5`, so it
+holds sampling noise and a layout move; it is the largest of the A/A ratio
+and its interval edges. "Beyond" means the interval excludes 0 and the
+ratio is above the floor. Times are per call at that thread count.
+
+| form | thr | A/A floor |
+|---|---:|---:|
+| early-stop-finditer | 1 / 4 / 8 | 1.9% / 1.9% / 1.7% |
+| early-stop-scanner | 1 / 4 / 8 | 2.6% / 2.0% / 3.2% |
+| finditer-words | 1 / 4 / 8 | 1.6% / 1.1% / 1.2% |
+| finditer-markers | 1 / 4 / 8 | 0.3% / 0.9% / 3.0% |
+| finditer-first | 1 / 4 / 8 | 0.6% / 5.4% / 6.0% |
+| scanner-words | 1 / 4 / 8 | 1.7% / 1.4% / 1.2% |
+
+f3fc8c4 (halving) against 9470b0e (negative = faster):
+
+| form | thr | 9470b0e | f3fc8c4 | ratio | CI95 | beyond |
+|---|---:|---:|---:|---:|---|---|
+| early-stop-finditer | 1 | 274.8us | 175.6us | -36.0% | [-36.3, -35.8] | yes |
+| early-stop-finditer | 4 | 741.5us | 725.2us | -2.4% | [-3.7, -2.0] | yes |
+| early-stop-finditer | 8 | 1.493ms | 1.449ms | -3.3% | [-4.0, -1.3] | yes |
+| early-stop-scanner | 1 | 282.1us | 182.9us | -34.8% | [-35.9, -34.5] | yes |
+| early-stop-scanner | 4 | 778.2us | 761.9us | -1.9% | [-3.2, -1.7] | no |
+| early-stop-scanner | 8 | 1.552ms | 1.536ms | -0.8% | [-1.9, +0.2] | no |
+| finditer-words | 1 | 6.736ms | 6.688ms | -0.7% | [-2.7, +0.6] | no |
+| finditer-words | 4 | 14.543ms | 14.473ms | -0.7% | [-1.2, +0.1] | no |
+| finditer-words | 8 | 29.449ms | 29.051ms | -1.3% | [-2.3, -0.8] | yes |
+| finditer-markers | 1 | 811.2us | 825.0us | +1.7% | [+1.6, +1.8] | yes |
+| finditer-markers | 4 | 952.4us | 967.0us | +1.6% | [+1.5, +2.1] | yes |
+| finditer-markers | 8 | 1.453ms | 1.467ms | +1.7% | [-1.1, +3.9] | no |
+| finditer-first | 1 / 4 / 8 | 0.3 / 0.9 / 1.8us | 0.3 / 0.9 / 1.8us | +0.3% / -1.7% / +1.4% | inside the floor | no |
+| scanner-words | 1 / 4 / 8 | 7.205 / 16.840 / 33.666ms | 7.201 / 16.678 / 33.445ms | -0.1% / -1.1% / -0.8% | inside the floor | no |
+
+Far-end probe against f3fc8c4 (halving):
+
+| form | thr | f3fc8c4 | far-end | ratio | CI95 | beyond |
+|---|---:|---:|---:|---:|---|---|
+| early-stop-finditer | 1 | 176.2us | 177.2us | +1.0% | [-0.8, +1.7] | no |
+| early-stop-finditer | 4 | 720.8us | 724.9us | +0.7% | [+0.2, +1.2] | no |
+| early-stop-finditer | 8 | 1.454ms | 1.467ms | +0.6% | [+0.1, +1.7] | no |
+| early-stop-scanner | 1 | 181.5us | 181.1us | +0.1% | [-1.8, +1.2] | no |
+| early-stop-scanner | 4 | 752.8us | 757.4us | +0.0% | [-0.6, +0.9] | no |
+| early-stop-scanner | 8 | 1.524ms | 1.529ms | +0.2% | [-0.7, +0.6] | no |
+| finditer-words | 1 | 6.690ms | 6.707ms | +0.2% | [-0.2, +0.6] | no |
+| finditer-words | 4 | 14.451ms | 14.444ms | -0.1% | [-0.5, +0.4] | no |
+| finditer-words | 8 | 29.135ms | 29.067ms | -0.1% | [-0.4, +0.2] | no |
+| finditer-markers | 1 | 824.6us | 815.3us | -1.1% | [-1.3, -1.1] | yes (faster) |
+| finditer-markers | 4 | 967.5us | 955.7us | -1.2% | [-1.7, -0.7] | yes (faster) |
+| finditer-markers | 8 | 1.457ms | 1.490ms | +2.7% | [+1.4, +3.8] | no |
+
+Far-end probe against 8b5c28b (main):
+
+| form | thr | main | far-end | ratio | CI95 | beyond |
+|---|---:|---:|---:|---:|---|---|
+| early-stop-finditer | 1 | 151.3us | 173.8us | +14.7% | [+14.1, +15.8] | yes |
+| early-stop-finditer | 4 | 600.7us | 727.0us | +20.9% | [+18.8, +22.1] | yes |
+| early-stop-finditer | 8 | 1.217ms | 1.468ms | +20.9% | [+19.5, +21.5] | yes |
+| early-stop-scanner | 1 | 148.6us | 179.6us | +20.5% | [+19.3, +21.4] | yes |
+| early-stop-scanner | 4 | 598.0us | 757.8us | +26.8% | [+25.9, +27.2] | yes |
+| early-stop-scanner | 8 | 1.204ms | 1.529ms | +27.0% | [+26.1, +27.9] | yes |
+| finditer-words | 1 | 6.466ms | 6.722ms | +4.3% | [+3.5, +5.1] | yes |
+| finditer-words | 4 | 25.532ms | 14.448ms | -43.4% | [-43.7, -42.6] | yes |
+| finditer-words | 8 | 51.777ms | 29.132ms | -43.7% | [-44.1, -43.4] | yes |
+| finditer-markers | 1 | 795.5us | 814.9us | +2.5% | [+2.3, +2.5] | yes |
+| finditer-markers | 4 | 3.177ms | 954.8us | -69.9% | [-70.1, -69.8] | yes |
+| finditer-markers | 8 | 6.345ms | 1.476ms | -76.7% | [-76.9, -76.5] | yes |
+
+The multi-thread gains hold: `finditer-words` and `scanner-words` are 38-44%
+faster than main at 4 and 8 threads and `finditer-markers` 70-77%, and the
+far-end probe is inside the floor against f3fc8c4 on every full loop except
+`finditer-markers`, which it makes 1.1-1.2% faster at 1 and 4 threads. The
+`finditer-markers` delta against 9470b0e is therefore about +0.6% at 1 thread
+and +0.4% at 4 (the sum of two measured ratios, not a direct run), above
+the 0.3% and 0.9% floors only at 1 thread. Against main it is +2.5% at 1
+thread.
+
+Instructions per call at 1 thread (M; `/usr/bin/time -l`, 20 and 100
+iterations), main 8b5c28b / f3fc8c4 / far-end: `early-stop-finditer` 14.73 /
+16.21 / 16.32, `early-stop-scanner` 14.68 / 16.16 / 16.23, `finditer-words`
+599.49 / 626.48 / 628.83, `finditer-markers` 32.61 / 33.63 / 33.61,
+`finditer-first` 0.011 / 0.022 / 0.028, `scanner-words` 627.44 / 659.59 /
+661.54. The probes were never the main instruction cost. Throwaway builds
+of `finditer-markers` (9470b0e = 33.05-33.08M): probes always answering yes
+33.39-33.44M (+1%); probes always yes and no cap shrink 33.31M (+0.7%); far-end
+probe 33.53-33.57M (+1.4%). So +0.7% of instructions is the loop
+restructuring and the earlier cap and is there with every probe off; the
+probes are about 0.4% (0.6% under halving) and the cap shrink about 0.2%. It
+is the only form that shows it because its time is the engine's, and 370 B
+gaps make every refill's probe a visible share; the dense forms are paced by
+`Match` construction and the early-stop forms run no loop to speak of.
+
 `detached` over a 400 KB `bytes` haystack with 69,583 matches: 0 -> 66.
 `count`: 1, unchanged. `next(finditer)`: 0, `searched` 1.
 
@@ -341,6 +477,15 @@ mismatch on 3.14.7 and on 3.14.2t.
 - `spec/docs/testing.md:34` — the cost-guard list now names a stop before
   the last match that does not search the suffix: the test
   `test_a_stop_before_the_last_match_does_not_search_the_suffix`.
+- `spec/docs/architecture.md:140-160` — the probe paragraph now describes
+  the far-end probe (up to four far probes a refill, the batch ending past
+  the covered span, the past-cover return reporting `x`, a search inside a
+  missed span ending the batch unprobed, the unchanged miss reporting the
+  mark): read `scan_ahead` and `AHEAD_FAR_BYTES` in `src/regex.rs`; the
+  seven Rust unit tests in `regex::tests` check each statement against the
+  code (each fails with its branch broken), and the mark test reaches the
+  paths. Searched `rg -n "halv|half" src/regex.rs spec/docs
+  tests/test_scan_ahead.py`: no hit left about the probe.
 - `spec/docs/architecture.md:116` — the scan-ahead rules (a pull that
   holds the GIL searches for one match; one that releases it takes as many
   matches as were found so far, up to 1024; 64 KiB cap on progress, zero-width
@@ -451,10 +596,20 @@ the markers delta is a few percent and no layout floor was measured.
 - [open] `ab.py --instructions` needs `perf` (Linux), so the 2026-12-19
   instruction columns came from `/usr/bin/time -l` by hand at two iteration
   counts. A macOS path in the driver would make the claim reproducible.
-- [open] A caller that stops early still pays up to about 96 KiB of probe
-  reading and one GIL detach after the gate opens (+7% on the early-stop
-  loop against 8b5c28b). A smaller mark would cut it and keep fewer matches
-  per batch; not measured.
+- [open] The early-stop forms are 14-27% slower than main (8b5c28b) in wall
+  time at 1, 4 and 8 threads (`early-stop-finditer` +14.7% / +20.9% /
+  +20.9%, `early-stop-scanner` +20.5% / +26.8% / +27.0%, all above the
+  floor), and f3fc8c4 and the far-end probe are the same within noise. The
+  likely cause is the GIL detach and re-acquire of the refill plus the up to
+  about 124 KiB the far spans and the final probe read before the stop
+  (60 KiB of misses plus 64 KiB); main never detaches in that call. Not
+  isolated: a throwaway build without the probes, and one with the refill
+  held, would separate the two. A smaller mark would cut the read at the
+  price of smaller batches.
+- [open] `finditer-markers` still costs +0.6% at 1 thread against 9470b0e
+  and +2.5% against main; +0.7% of instructions is there with every probe
+  off (the restructured `scan_ahead` loop and the earlier cap). A profile of
+  the loop would show where.
 - [open] Free-threaded builds do not scale dense `finditer` loops (0.6x at
   4 threads with or without the change): the cost is per-`Match`
   allocation, not the scan. Belongs to ticket 18.

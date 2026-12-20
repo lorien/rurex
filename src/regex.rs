@@ -3328,6 +3328,9 @@ const AHEAD_MAX_MATCHES: usize = 1024;
 /// refill that released the GIL looks ahead.
 const AHEAD_MAX_BYTES: usize = 64 * 1024;
 
+/// The first span `scan_ahead` probes before the mark; it doubles on a miss.
+const AHEAD_FAR_BYTES: usize = 4 * 1024;
+
 /// A match found ahead: where group 0 ends in the engine's bytes, and the
 /// groups in Python units.
 type Taken = (usize, Spans);
@@ -3376,9 +3379,12 @@ impl Ahead {
 /// Returns whether the end was reached and how far the scan progressed: the
 /// end of the last match, or the mark when a probe found no match before it
 /// (the next search reads at least that far, and the refill that follows it
-/// must release the GIL like any capped one). An empty match leaves `scan`
-/// where it was (the retry stands in for the move), so the cap reads this
-/// position instead. The caller's position is not touched.
+/// must release the GIL like any capped one), or the start `x` of the far
+/// span that held a match when a search starts past it (an empty match or a
+/// multi-byte step carried it there): `x` is at least half the span past the
+/// first match, so the gate stays open. An empty match leaves `scan` where it
+/// was (the retry stands in for the move), so the cap reads this position
+/// instead. The caller's position is not touched.
 ///
 /// The first search is the one the caller asked for and runs to its match or
 /// to the end of the window. A later one must not run on past the mark
@@ -3398,15 +3404,19 @@ impl Ahead {
 /// stopping only defers the work to the next pull.
 ///
 /// A match inside `hay[x..limit]` serves every search that starts at or
-/// before `x`, so one probe of the later half of the span from where a search
-/// starts to the mark covers the searches up to there, where one probe per
-/// search would scan each gap twice. The next uncovered search probes the
-/// later half of what is left, so a scan makes about one probe per halving
-/// of the span instead of one per match. A probe of a half that holds no
-/// match ends this, and each later search is probed from where it starts.
-/// The pending retry runs before the probe, as in `cpython_step`: it is
-/// anchored at the empty match, and the probe starts where the unanchored
-/// search would.
+/// before `x`: its start is at least `x`, so the unbounded search finds a
+/// match starting no later. So one probe of the far end of the span covers
+/// nearly all of it. The first search after the first match probes the last
+/// [`AHEAD_FAR_BYTES`] before `limit` and, on a miss, twice as many, up to
+/// half the span. A hit at `x` covers every search up to `x`, and the batch
+/// ends once the scan has progressed past `x`, so no search starts in the
+/// uncovered tail and none is probed: up to four far probes a refill, where
+/// a probe per search would scan every gap twice. When no far span holds a
+/// match, each search is probed from where it starts, except one that starts
+/// inside a span that missed, which cannot find a match before `limit` and
+/// ends the batch without a probe. The pending retry runs before the
+/// probe, as in `cpython_step`: it is anchored at the empty match, and the
+/// probe starts where the unanchored search would.
 #[allow(clippy::too_many_arguments)]
 fn scan_ahead(
     hay: &[u8],
@@ -3421,30 +3431,44 @@ fn scan_ahead(
 ) -> (bool, usize) {
     let mut progress = pending.unwrap_or(scan);
     let mut first_end: Option<usize> = None;
-    // Searches that start at or before this need no probe.
+    // The far probes ran, and the start of the span that held a match: every
+    // search up to it is covered.
+    let mut far_probed = false;
     let mut covered_to: Option<usize> = None;
-    let mut halves_end = false;
+    // The start of the largest far span that held no match.
+    let mut empty_from: Option<usize> = None;
     for _ in 0..batch {
         let limit = first_end.map(|end| end.saturating_add(AHEAD_MAX_BYTES));
-        if limit.is_some_and(|limit| progress > limit) {
+        if covered_to.or(limit).is_some_and(|stop| progress > stop) {
             break;
         }
         let spans = match step_source(hay, scan, &mut pending, retry, &mut advance) {
             StepSource::Retry(spans) => spans,
             StepSource::Search(at) => {
-                if let Some(limit) = limit.filter(|&limit| limit < hay.len())
-                    && covered_to.is_none_or(|x| at > x)
-                {
-                    let half = at + limit.saturating_sub(at) / 2;
-                    if !halves_end && at < half {
-                        if probe(half, limit) {
-                            covered_to = Some(half);
-                        } else {
-                            halves_end = true;
+                if let Some(limit) = limit.filter(|&limit| limit < hay.len()) {
+                    if !far_probed {
+                        far_probed = true;
+                        let mut far = AHEAD_FAR_BYTES;
+                        while far <= AHEAD_MAX_BYTES / 2 && at <= limit - far {
+                            if probe(limit - far, limit) {
+                                covered_to = Some(limit - far);
+                                break;
+                            }
+                            empty_from = Some(limit - far);
+                            far *= 2;
                         }
                     }
-                    if covered_to.is_none_or(|x| at > x) && !(at <= limit && probe(at, limit)) {
-                        return (false, limit);
+                    match covered_to {
+                        Some(x) if at <= x => {}
+                        // Only a search that starts after an empty match or a
+                        // multi-byte character gets here, past a scan that
+                        // had not.
+                        Some(x) => return (false, x),
+                        // A match in `[at, limit)` would lie inside a span
+                        // that held none.
+                        None if empty_from.is_some_and(|x| at >= x) => return (false, limit),
+                        None if at <= limit && probe(at, limit) => {}
+                        None => return (false, limit),
                     }
                 }
                 let Some(spans) = search(at) else {
@@ -4303,5 +4327,143 @@ mod tests {
             assert_eq!(message, "does not build as a start-anchored engine");
         }
         assert_eq!(builds.load(Ordering::SeqCst), 1, "the build was retried");
+    }
+
+    /// `scan_ahead` over a haystack of `len` bytes with fake engine calls:
+    /// a match of `width` bytes at each of `starts` (a width of 0 makes an
+    /// empty match), a probe that says whether one lies inside the span, and
+    /// `step` bytes for the advance after an empty match. Returns the result,
+    /// the ends of the emitted matches and the probes run.
+    #[allow(clippy::type_complexity)]
+    fn fake_scan(
+        len: usize,
+        starts: &[usize],
+        width: usize,
+        step: usize,
+    ) -> ((bool, usize), Vec<usize>, Vec<(usize, usize)>) {
+        let probes = std::cell::RefCell::new(Vec::new());
+        let mut ends = Vec::new();
+        let hay = vec![0u8; len];
+        let result = scan_ahead(
+            &hay,
+            0,
+            None,
+            usize::MAX,
+            None,
+            |at, limit| {
+                probes.borrow_mut().push((at, limit));
+                starts.iter().any(|&s| s >= at && s + width <= limit)
+            },
+            |at| {
+                let s = *starts.iter().find(|&&s| s >= at)?;
+                let mut spans = Spans::new();
+                spans.push(Some((s, s + width)));
+                Some(spans)
+            },
+            |p| p + step,
+            |spans| ends.push(spans[0].unwrap().1),
+        );
+        (result, ends, probes.into_inner())
+    }
+
+    // The first match ends at 1, so the mark is 1 + 64 KiB = 65,537 and the
+    // far spans start at 61,441, 57,345, 49,153 and 32,769.
+    const MARK: usize = 1 + AHEAD_MAX_BYTES;
+
+    #[test]
+    fn a_far_probe_that_hits_covers_the_searches_before_it_and_ends_the_batch() {
+        let (result, ends, probes) = fake_scan(200_000, &[0, 5, 65_000], 1, 1);
+        assert_eq!(probes, [(MARK - 4096, MARK)]);
+        // The search for the third match started before the span and found a
+        // match past its start; the scan has progressed past the span.
+        assert_eq!(ends, [1, 6, 65_001]);
+        assert_eq!(result, (false, 65_001));
+    }
+
+    #[test]
+    fn a_far_probe_that_misses_doubles_until_a_span_holds_a_match() {
+        let (result, ends, probes) = fake_scan(200_000, &[0, 5, 50_000], 1, 1);
+        assert_eq!(
+            probes,
+            [
+                (MARK - 4096, MARK),
+                (MARK - 8192, MARK),
+                (MARK - 16_384, MARK)
+            ]
+        );
+        assert_eq!(ends, [1, 6, 50_001]);
+        assert_eq!(result, (false, 50_001));
+    }
+
+    #[test]
+    fn with_no_far_match_each_search_is_probed_and_a_miss_reports_the_mark() {
+        let (result, ends, probes) = fake_scan(200_000, &[0, 5], 1, 1);
+        assert_eq!(
+            probes,
+            [
+                (MARK - 4096, MARK),
+                (MARK - 8192, MARK),
+                (MARK - 16_384, MARK),
+                (MARK - 32_768, MARK),
+                (1, MARK),
+                (6, MARK),
+            ]
+        );
+        assert_eq!(ends, [1, 6]);
+        assert_eq!(result, (false, MARK));
+    }
+
+    #[test]
+    fn a_window_that_ends_before_the_mark_is_not_probed() {
+        let (result, ends, probes) = fake_scan(50_000, &[0, 5, 40_000], 1, 1);
+        assert!(probes.is_empty());
+        assert_eq!(ends, [1, 6, 40_001]);
+        assert_eq!(result, (true, 40_001));
+    }
+
+    #[test]
+    fn a_search_starting_past_the_far_probe_range_is_probed_from_where_it_starts() {
+        // An empty match at 0 (the mark is 65,536) and an advance of 65,000:
+        // the next search starts after the last far span could begin
+        // (61,440), so none runs.
+        let (result, ends, probes) = fake_scan(200_000, &[0, 65_100], 0, 65_000);
+        assert_eq!(probes, [(65_000, 65_536)]);
+        assert_eq!(ends, [0, 65_100]);
+        // The next search starts past the mark: no probe, and the mark.
+        assert_eq!(result, (false, 65_536));
+    }
+
+    #[test]
+    fn a_search_starting_past_the_covered_span_reports_where_the_span_starts() {
+        // Empty matches at 0 and 61,439 and one inside the far span at 65,000
+        // (the span starts at 61,440). The advance after the second one
+        // steps 4 bytes over the span's start, so the search that follows
+        // starts uncovered; the refill reports the span's start, not the end
+        // of the last match (61,439).
+        let (result, ends, probes) = fake_scan(200_000, &[0, 61_439, 65_000], 0, 4);
+        assert_eq!(probes, [(65_536 - 4096, 65_536)]);
+        assert_eq!(ends, [0, 61_439]);
+        assert_eq!(result, (false, 65_536 - 4096));
+    }
+
+    #[test]
+    fn a_search_starting_inside_a_span_that_missed_ends_the_batch_without_a_probe() {
+        // Empty matches at 0 and 30,000; every far span misses. The search
+        // after the second starts at 33,000, inside the largest span that
+        // held no match (it starts at 32,768), so it cannot find a match
+        // before the mark and is not probed.
+        let (result, ends, probes) = fake_scan(200_000, &[0, 30_000], 0, 3_000);
+        assert_eq!(
+            probes,
+            [
+                (65_536 - 4096, 65_536),
+                (65_536 - 8192, 65_536),
+                (65_536 - 16_384, 65_536),
+                (65_536 - 32_768, 65_536),
+                (3_000, 65_536),
+            ]
+        );
+        assert_eq!(ends, [0, 30_000]);
+        assert_eq!(result, (false, 65_536));
     }
 }
