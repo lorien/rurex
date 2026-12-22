@@ -636,8 +636,27 @@ per finditer held pull (1,976 and 1,948 scanner), so a spread of that size
 exists between builds with no change to the code. Forcing the chain through
 `Engine::with` inline (an `#[inline(always)]` on `with`, `drive` and the
 closures of `captures_spans_*`) was 3 to 5 ns slower than leaving the
-engine call a call, and is not in the change. `ab.py` was not run for this
-change.
+engine call a call, and is not in the change.
+
+Early-stop wall time of the committed change (d52d98b) against main
+(8b5c28b), 2026-12-22. The driver is the `ab.py` of branch `bench/fast-ab`
+(f01a3cb), with this branch's forms merged into its `synthetic.py`:
+`ab.py --bench synthetic --forms early-stop-finditer,early-stop-scanner
+--threads 1,4,8`. It takes 8 to 30 pairs a row and stops when the half-width
+of the interval is 0.5% or less; the 4-thread rows and `early-stop-scanner`
+at 8 threads reached 30 pairs first. The floor is the change against a
+second build of it with 300 comment lines added (`.so` md5 values
+different). macOS, not pinned. The other forms were not re-run on this
+commit.
+
+| Form | Threads | main | change | ratio | 95% interval | floor | pairs |
+|---|---|---|---|---|---|---|---|
+| early-stop-finditer | 1 | 153.0 us | 162.2 us | +6.0% | [+5.4, +6.3] | +0.3% [-0.1, +0.8] | 24 |
+| early-stop-finditer | 4 | 609.1 us | 677.6 us | +11.3% | [+10.7, +12.3] | +0.0% [-0.7, +1.0] | 30 |
+| early-stop-finditer | 8 | 1240.2 us | 1374.7 us | +10.6% | [+10.0, +10.9] | -1.2% [-3.0, +1.1] | 29 |
+| early-stop-scanner | 1 | 151.3 us | 162.4 us | +7.2% | [+6.8, +7.8] | +0.4% [-0.2, +0.6] | 12 |
+| early-stop-scanner | 4 | 606.4 us | 680.2 us | +12.2% | [+11.1, +13.0] | -0.1% [-0.9, +0.7] | 30 |
+| early-stop-scanner | 8 | 1221.4 us | 1375.9 us | +12.2% | [+11.5, +13.3] | -0.1% [-3.4, +2.0] | 30 |
 
 Short calls, since `captures_spans_*` and `anchored_spans` are now
 `#[inline(never)]` for `search`, `match`, `prefixmatch` and `fullmatch`
@@ -857,10 +876,12 @@ the markers delta is a few percent and no layout floor was measured.
 - [open] `ab.py --instructions` needs `perf` (Linux), so the 2026-12-19
   instruction columns came from `/usr/bin/time -l` by hand at two iteration
   counts. A macOS path in the driver would make the claim reproducible.
-- [open] The early-stop forms are 14-27% slower than main (8b5c28b) in wall
-  time at 1, 4 and 8 threads (Evidence, 2026-12-22: `early-stop-finditer`
-  +14.6% / +20.2% / +17.4%, `early-stop-scanner` +22.7% / +26.4% /
-  +26.5%). Isolated 2026-12-22: about 85% of it is the pulls that hold the
+- [open] The early-stop forms are 6-12% slower than main (8b5c28b) in wall
+  time at 1, 4 and 8 threads (Evidence, d52d98b: `early-stop-finditer`
+  +6.0% / +11.3% / +10.6%, `early-stop-scanner` +7.2% / +12.2% / +12.2%).
+  Before the split of `search` they were 14-27% slower (+14.6% / +20.2% /
+  +17.4% and +22.7% / +26.4% / +26.5%). Isolated on that earlier build,
+  2026-12-22: about 85% of it was the pulls that hold the
   GIL before the gate opens (+9 ns for finditer, +11 to +15 ns for the
   scanner, 2,049 times; +100 instructions a pull: about 14 the
   accounting, 20 the prelude in `ScanCursor::search`, 26-47 the outlined
