@@ -35,3 +35,6 @@ your plan, and keep the docs in sync with the code.
   keep old mtimes, so cargo reuses the previous build and the A/B
   builds are silently identical. Touch before each tree's build, not once
   for all of them, and compare the built `.so` md5 values before measuring.
+- When two builds differ by a few hundred instructions per call, take
+  the minimum over 5–7 processes at 2,000 or more iterations. One process
+  differs from the next by about 5%; the minimum differs by less than 1%.
