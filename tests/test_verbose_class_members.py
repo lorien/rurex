@@ -11,6 +11,7 @@ this file in its own process from the CPython conformance harness
 
 import itertools
 import re as stdre
+import sys
 import warnings
 
 import pytest
@@ -467,7 +468,6 @@ ERRORS = [
     "[a #b](",
     "[a ]**",
     "[#]**",
-    "[ ]*+*",
     "[a #]\\q",
     "[a ]\\",
     "[ ]) ",
@@ -490,6 +490,9 @@ ERRORS = [
     "\xe9[ ](",
     "\xe9\xe9[ ]\\q",
 ]
+if sys.version_info >= (3, 11):
+    # Before possessive quantifiers, `re` reports the `+` and not the last `*`.
+    ERRORS.append("[ ]*+*")
 
 
 @pytest.mark.parametrize("pattern", ERRORS)
