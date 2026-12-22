@@ -3701,6 +3701,12 @@ impl ScanCursor {
     /// One engine call with the GIL held, from the cursor: the next match
     /// of the unanchored search, or with `ANCHORED` the one starting exactly
     /// at the cursor. A miss ends the scan.
+    ///
+    /// Inlined with `take`: out of line, the 160-byte `Match` and its
+    /// `Spans` are copied through each return. That costs a scanner pull
+    /// served from the buffer about 17 ns (127 -> 110 ns, dense haystack),
+    /// a finditer one about 2 ns; a pull that holds the GIL is unchanged.
+    #[inline(always)]
     fn step_one<const ANCHORED: bool>(&mut self, py: Python<'_>) -> PyResult<Option<Match>> {
         let re_ref = self.re.bind(py).get();
         let retry = re_ref.retry_engine().map(Arc::as_ref);
@@ -3784,6 +3790,9 @@ impl ScanCursor {
 
     /// Move the cursor past a match and build it: the retry is armed after
     /// an empty match.
+    ///
+    /// Inlined with `step_one`, see there.
+    #[inline(always)]
     fn take(&mut self, py: Python<'_>, (byte_end, spans): Taken) -> Match {
         let (start, end) = spans[0].expect("group 0 always matches");
         if start == end {

@@ -212,6 +212,38 @@ Resolution: AC1 and AC2 as written. AC3: the decision is recorded in `spec/docs/
   `x` return changed to `progress`; the `at <= limit - far` guard removed;
   the missed-span arm removed; the cap ignoring `covered_to`; linear in
   place of doubling spans).
+- Early-stop gap isolated (2026-12-22), `#[inline(always)]` on
+  `ScanCursor::step_one` and `take`. The early-stop forms were +14.7% to
+  +27% wall against main (8b5c28b) and +9% of instructions in the harness.
+  Isolated with throwaway builds of 1b9aac4 in a plain pull loop (the
+  Evidence section has the tables): the gap is not the refill. At 2,100
+  pulls on the repro, finditer is +21 us (+10.8%) against main; the 2,049
+  pulls that hold the GIL are about 18 us of it (+9 ns, +100 instructions a
+  pull, 5-9% of a pull), and the one refill pull is +3.4 us (the far probes
+  1.9 us, about 0.45 instructions per byte of the 60 KiB they scan; the
+  `buf.reserve` and the detach cost nothing measurable; the refill's other
+  50 searches are work main does at pull time). The held pull's extra
+  instructions split as: the `covered`/`fetched` accounting about 14, the
+  prelude in `ScanCursor::search` (`refilling`, `pop` of an empty buffer,
+  `exhausted`, `looks_ahead`) about 20, the outlined `step_one` and `take`
+  about 26 (finditer) to 47 (scanner), and about 40 left that is within the
+  noise of one build against another. The accounting and the prelude each
+  cost 0 ns of wall time when removed; only inlining on top of that removal
+  (-4 ns) and the plain borrow (-2 ns) moved it. The change:
+  `#[inline(always)]` on `step_one` and `take`, with a comment on each.
+  Result (Evidence, 2026-12-22): a pull that holds the GIL does not change
+  (99.8 -> 99.7 ns finditer, 103.3 -> 103.0 ns scanner) and its
+  instructions rise (1,992 -> 2,046 finditer, 2,026 -> 2,051 scanner); a
+  scanner pull served from the buffer gets 17 ns faster (126.7 -> 110.2 ns,
+  dense haystack), a finditer one 2.7 ns. The early-stop forms do not move
+  (+0.1% to +0.4% finditer; scanner +1.3% at 1 and 4 threads and +2.3% at 8,
+  against a floor of -0.1% to +0.8%), so the change does not close the gap;
+  `finditer-words` gets 1.1-1.8% faster at 1, 4 and 8 threads and the
+  other full loops are inside the floor. The earlier removal of the
+  prelude, accounting and call out of line together (throwaway builds
+  v1-v3, finditer 99.4 -> 96.7 ns) did not carry over to the real code: the
+  inlining only helps when the rest of `search` is absent. The `.so` grows
+  by 16 bytes (2,081,632 -> 2,081,648).
 - `tests/test_scan_ahead.py` (686 tests): `finditer` and the scanner equal
   `re` on 12 patterns (zero-width included) in `str` and `bytes`, on
   windows, on `bytes`/`bytearray`/`memoryview`, on partly drained
@@ -421,6 +453,97 @@ is the only form that shows it because its time is the engine's, and 370 B
 gaps make every refill's probe a visible share; the dense forms are paced by
 `Match` construction and the early-stop forms run no loop to speak of.
 
+Early-stop gap isolated, 2026-12-22 (macOS, Python 3.15, release builds;
+instructions retired with `/usr/bin/time -l` at 100 and 2,100 iterations of
+a loop of pulls, the minimum of 5-7 processes, because one process differs
+from the next by about 5% and two builds by up to 3% from code layout; wall
+in a plain loop, the minimum of 5-7 processes alternating the builds).
+Pattern `a`, `bytes`; pulls per iteration in the first column.
+
+| Case | main | 1b9aac4 | delta |
+|---|---|---|---|
+| finditer, held, 1,000 pulls of `b"a " * 1000`: instructions per pull | 1,889-1,895 | 1,992-1,997 | +100 |
+| scanner, held: instructions per pull | 1,902-1,935 | 2,026-2,054 | +110 to +150 (layout noise 30) |
+| finditer, held: wall per pull | 90.6-92.5 ns | 98.0-99.8 ns | +8 to +9 ns |
+| scanner, held: wall per pull | 91.4-91.8 ns | 102.6-106.3 ns | +11 to +15 ns |
+| repro, 2,049 pulls (finditer): instructions | 3.99-4.04M | 4.19-4.25M | +211k (+105 a pull) |
+| repro, 2,049 pulls (scanner): instructions | 4.03M | 4.33M | +297k |
+| repro, 2,049 pulls (finditer): wall | 192.0 us | 209.9 us | +9.3% |
+| repro, 2,100 pulls (finditer): wall | 197.8 us | 219.1 us | +10.8% |
+| refill pull alone (the 2,050th), wall | 0.1 us | 3.3-3.4 us | +3.3 us |
+| dense `b"a " * 200000`, 100,000 pulls, finditer: instructions per pull | 1,986-1,998 | 2,096-2,117 | +111 to +119 |
+| same, scanner | 1,998-2,024 | 2,136-2,138 | +111 to +140 |
+| same, finditer: wall per pull | 97.5 ns | 108.2-109.7 ns | +11 to +12 ns |
+| same, scanner: wall per pull | 97.3-97.5 ns | 126.7-129.1 ns | +29 to +32 ns |
+
+The refill pull alone (finditer, 4,000 repetitions): 3.4 us on 1b9aac4, 1.5
+us with the probes replaced by a closure that scans nothing, 1.8 us with the
+probes and `reserve(batch - 1)` both removed (so the `reserve` is within
+0.3 us of nothing). Window sizes 4, 8, 16 and 64 KiB: the difference between
+2,100 and 2,049 pulls is 130k, 135k, 135k and 157k instructions (main
+104k), the 27k between 4 and 64 KiB being the probes. Cumulative throwaway
+builds of 1b9aac4 on the held loop (finditer / scanner instructions per
+pull; finditer / scanner wall per pull), each removing one piece:
+
+| Build | instructions | wall ns |
+|---|---|---|
+| main | 1,891 / 1,935 | 90.6 / 91.5 |
+| 1b9aac4 | 1,995 / 2,028 | 99.4 / 106.3 |
+| no `covered`/`fetched` accounting | 1,981 / 2,045 | 100.1 / 104.9 |
+| and no `refilling`/`pop`/`exhausted`/`looks_ahead` prelude | 1,961 / 2,045 | 100.9 / 104.5 |
+| and `#[inline(always)]` on `step_one`, `take` | 1,935 / 1,998 | 96.7 / 99.1 |
+| and a plain `try_borrow_mut` for `borrow_scan` | 1,935 / 1,931 | 94.9 / 98.0 |
+| and no `to_py_units` call on the `bytes` path | 1,934 / 1,934 | 93.3 / 98.0 |
+
+`#[inline(always)]` on `step_one` and `take` alone (the change made), 1,000
+held pulls and the dense loop, the minimum of 6-7 processes:
+
+| | 1b9aac4 | inlined | main |
+|---|---|---|---|
+| finditer held, instructions per pull | 1,992 | 2,046 | 1,889 |
+| scanner held, instructions per pull | 2,026 | 2,051 | 1,904 |
+| finditer held, wall per pull | 99.8 ns | 99.7 ns | 90.6 ns |
+| scanner held, wall per pull | 103.3 ns | 103.0 ns | 91.4 ns |
+| finditer dense, instructions per pull | 2,096 | 2,102 | 1,986 |
+| scanner dense, instructions per pull | 2,138 | 2,169 | 1,998 |
+| finditer dense, wall per pull | 108.2 ns | 105.5 ns | 97.5 ns |
+| scanner dense, wall per pull | 126.7 ns | 110.2 ns | 97.5 ns |
+
+Inlining only `take` or only `step_one` was no better (scanner held 128.2 ns
+with only `take` inlined, one process set; the pair is the measured form),
+and `#[inline(never)]` on `refill` and `fill` on top of the pair gave no
+change (scanner held 103.1 ns, finditer 100.1 ns).
+
+`ab.py` wall, the six forms, 8 samples (16 for `finditer-markers`), ratio of
+the inlined build to the baseline named, 95% interval in brackets. "Floor"
+is 1b9aac4 against an identical-source rebuild (the same tree with symbols
+kept), run the same way. `early-stop-scanner` is 1-2% above its floor at 4
+and 8 threads; no other form is above its floor by more than its interval.
+
+| Form | threads | vs 1b9aac4 | floor | vs main |
+|---|---|---|---|---|
+| early-stop-finditer | 1 | +0.4% [-0.6, +3.9] | +0.4% | +14.6% [+13.0, +18.3] |
+| early-stop-finditer | 4 | +0.4% [-0.5, +2.1] | +1.3% | +20.2% [+19.3, +21.7] |
+| early-stop-finditer | 8 | +0.1% [-0.6, +1.1] | +1.1% | +17.4% [+13.9, +20.9] |
+| early-stop-scanner | 1 | +1.3% [-0.1, +1.6] | -0.1% | +22.7% [+21.5, +23.7] |
+| early-stop-scanner | 4 | +1.3% [+0.2, +2.0] | +0.8% | +26.4% [+25.1, +28.4] |
+| early-stop-scanner | 8 | +2.3% [+1.5, +2.5] | +0.4% | +26.5% [+23.3, +28.9] |
+| finditer-words | 1 | -1.1% [-2.1, -0.5] | +0.6% | +3.8% [+3.2, +4.0] |
+| finditer-words | 4 | -1.5% [-3.0, -1.3] | +1.8% | -45.6% [-46.3, -45.2] |
+| finditer-words | 8 | -1.8% [-3.4, -1.4] | +1.9% | -46.3% [-47.1, -45.6] |
+| scanner-words | 1 | -0.4% [-1.3, +1.9] | +0.7% | +7.4% [+4.0, +8.8] |
+| scanner-words | 4 | -0.8% [-2.3, +0.9] | +0.1% | -41.4% [-42.0, -40.4] |
+| scanner-words | 8 | -1.1% [-1.8, -0.2] | +0.5% | -40.2% [-41.1, -39.9] |
+| finditer-markers | 1 | -0.2% [-0.3, -0.0] | +0.1% | +2.1% [+1.8, +2.4] |
+| finditer-markers | 4 | -0.3% [-1.1, +0.1] | +0.2% | -70.2% [-70.3, -70.1] |
+| finditer-markers | 8 | -0.5% [-1.2, +1.8] | +1.6% | -76.8% [-77.0, -76.0] |
+| finditer-first | 1 | +0.8% [-0.5, +1.6] | -0.2% | +5.3% [+3.9, +7.5] |
+| finditer-first | 4 | +1.8% [-8.6, +12.7] | +6.2% | -2.0% [-19.0, +12.7] |
+| finditer-first | 8 | +2.0% [-5.9, +11.9] | -6.5% | +3.5% [+0.7, +11.5] |
+
+`finditer-first` at 4 and 8 threads is a call of about 1 us, and its
+interval and floor are wider than any ratio on the row.
+
 `detached` over a 400 KB `bytes` haystack with 69,583 matches: 0 -> 66.
 `count`: 1, unchanged. `next(finditer)`: 0, `searched` 1.
 
@@ -597,15 +720,23 @@ the markers delta is a few percent and no layout floor was measured.
   instruction columns came from `/usr/bin/time -l` by hand at two iteration
   counts. A macOS path in the driver would make the claim reproducible.
 - [open] The early-stop forms are 14-27% slower than main (8b5c28b) in wall
-  time at 1, 4 and 8 threads (`early-stop-finditer` +14.7% / +20.9% /
-  +20.9%, `early-stop-scanner` +20.5% / +26.8% / +27.0%, all above the
-  floor), and f3fc8c4 and the far-end probe are the same within noise. The
-  likely cause is the GIL detach and re-acquire of the refill plus the up to
-  about 124 KiB the far spans and the final probe read before the stop
-  (60 KiB of misses plus 64 KiB); main never detaches in that call. Not
-  isolated: a throwaway build without the probes, and one with the refill
-  held, would separate the two. A smaller mark would cut the read at the
-  price of smaller batches.
+  time at 1, 4 and 8 threads (Evidence, 2026-12-22: `early-stop-finditer`
+  +14.6% / +20.2% / +17.4%, `early-stop-scanner` +22.7% / +26.4% /
+  +26.5%). Isolated 2026-12-22: about 85% of it is the pulls that hold the
+  GIL before the gate opens (+9 ns for finditer, +11 to +15 ns for the
+  scanner, 2,049 times; +100 instructions a pull: about 14 the
+  accounting, 20 the prelude in `ScanCursor::search`, 26-47 the outlined
+  `step_one`/`take`, and about 40 unexplained, within build-to-build
+  noise), and about 15% is the refill pull (+3.3 us, of which the far
+  probes are 1.9 us and the rest the refill's other searches, which main
+  does later). The probes are the price of the byte bound (about 0.45
+  instructions a byte over 60 KiB) and stay. The inlining that was tried
+  does not move these forms; the accounting and prelude cost no wall time
+  when removed. What is left is a few ns a pull that no one piece
+  explains; the next step would be restructuring so that the `Match` is
+  built where the span is found (the `Taken` tuple and the `Spans`
+  copies), which would need a measured saving before it is worth the
+  change.
 - [open] `finditer-markers` still costs +0.6% at 1 thread against 9470b0e
   and +2.5% against main; +0.7% of instructions is there with every probe
   off (the restructured `scan_ahead` loop and the earlier cap). A profile of
