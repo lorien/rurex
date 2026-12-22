@@ -413,9 +413,9 @@ def test_matches_around_the_lookahead_mark_equal_re(pattern, token, filler, shif
 
 
 @pytest.mark.parametrize("delta", range(-2, 3))
-@pytest.mark.parametrize("pattern", [rb"a|x\z", rb"a|\bz\b", rb"(?m)a|x$", rb"abc|a"])
+@pytest.mark.parametrize("pattern", [rb"a|x$", rb"a|\bz\b", rb"(?m)a|x$", rb"abc|a"])
 def test_a_window_ending_near_the_lookahead_mark_equals_re(pattern, delta):
-    # `endpos` ends the haystack: `\z` and `$` match there, and the probe is
+    # `endpos` ends the haystack: both forms of `$` match there, and the probe is
     # skipped when the window ends before the mark.
     text = (HEAD + "x" * (MARK - len(HEAD) - 80) + " z abc " * 40 + "x" * 1_000).encode()
     endpos = MARK + delta

@@ -212,6 +212,12 @@ listed in the `DRIFT` table of `tests/rustregex/expected.py` and
 Add an entry when a new Python version changes an oracle
 answer; the suite fails on a missing or stale entry.
 
+Any other test that gives one pattern to both `re` and rurex must use
+syntax that both accept on every supported Python. For the end of the
+text, write `$` on a haystack with no newline: `re` accepts `\z` only from
+3.14, and rurex rejects `\Z`. Run a new parity test on a Python older than
+3.14 before you push it.
+
 ## regex-engine-divergences corpus (two modes)
 
 Run:
