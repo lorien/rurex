@@ -353,6 +353,8 @@ fn view_window(
     window
 }
 
+// Inlined into `ScanCursor::step_one`, see there.
+#[inline(always)]
 fn next_boundary(s: &str, at: usize) -> usize {
     if at >= s.len() {
         s.len() + 1
@@ -412,6 +414,9 @@ where
 /// Whole-window scans (`search`, `fullmatch`, `findall`) pass through
 /// `maybe_detach` once, where the scan really does cover the window and the
 /// GIL can be released for its duration.
+///
+/// Inlined into `ScanCursor::step_one`, see there.
+#[inline(always)]
 fn per_step<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
@@ -439,6 +444,9 @@ enum StepSource {
 /// The zero-width state machine shared by every iteration site: either
 /// the pending must-advance retry produced spans, or the next search
 /// starts at a given byte offset.
+///
+/// Inlined into `ScanCursor::step_one`, see there.
+#[inline(always)]
 fn step_source<A>(
     hay: &[u8],
     scan: usize,
@@ -459,6 +467,8 @@ where
     StepSource::Search(scan)
 }
 
+// Inlined into `ScanCursor::step_one`, see there.
+#[inline(always)]
 fn cpython_step<S, A>(
     hay: &[u8],
     scan: usize,
@@ -483,6 +493,9 @@ where
 /// must-advance rule), which is the retry engine's anchored query.
 /// `None` ends the scanner, like `SRE_Scanner.match`: any miss leaves it
 /// with no cursor.
+///
+/// Inlined into `ScanCursor::step_one`, see there.
+#[inline(always)]
 fn anchored_step<M>(
     hay: &[u8],
     scan: usize,
@@ -2591,6 +2604,10 @@ fn find_at_bounded<H: AsRef<[u8]> + ?Sized>(re: &Search<'_>, hay: &H, at: usize)
 /// `at` of `hay`, or `None` when the pattern does not match there. A
 /// miss costs what the pattern needs to fail at `at`, not the length of
 /// the haystack. `at` must not exceed `hay.len()`.
+///
+/// Never inlined, so that `ScanCursor::step_one` makes one fixed call here;
+/// see there.
+#[inline(never)]
 fn anchored_spans(re: &Engine, hay: &[u8], at: usize) -> Option<Spans> {
     counters::add(Counter::Anchored, 1);
     re.with(|engine, locs| {
@@ -2618,6 +2635,9 @@ fn spans_at_text(search: &Search<'_>, locs: &mut Locs, hay: &str, start: usize) 
 
 /// Group spans of the leftmost-first match at or after `start`, taken with
 /// a bundle of its own.
+///
+/// Never inlined, like `anchored_spans`.
+#[inline(never)]
 fn captures_spans_text(re: &Engine, hay: &str, start: usize) -> Option<Spans> {
     re.with(|search, locs| spans_at_text(search, locs, hay, start))
 }
@@ -2913,7 +2933,8 @@ fn spans_at_bytes(search: &Search<'_>, locs: &mut Locs, hay: &[u8], start: usize
     Some(text_spans_of(locs))
 }
 
-/// Byte-mode counterpart of `captures_spans_text`.
+/// Byte-mode counterpart of `captures_spans_text`, never inlined likewise.
+#[inline(never)]
 fn captures_spans_bytes(re: &Engine, hay: &[u8], start: usize) -> Option<Spans> {
     re.with(|search, locs| spans_at_bytes(search, locs, hay, start))
 }
@@ -3540,50 +3561,83 @@ impl ScanCursor {
     /// The next match of the unanchored search, taken from the matches
     /// found ahead. An empty buffer is refilled when the scan looks ahead
     /// and otherwise one match is searched for with the GIL held.
+    ///
+    /// This function only recognizes the pull that holds the GIL (what
+    /// `search_buffered` would end by handing to `search_held`: nothing
+    /// buffered, the scan not done, and no look-ahead) and stays small, so
+    /// that pull is not slowed by the size of the rest.
     fn search(&mut self, py: Python<'_>) -> PyResult<Option<Match>> {
+        let a = &self.ahead;
+        if !a.refilling
+            && a.read >= a.buf.len()
+            && !a.exhausted
+            && !self.done
+            && self.scan <= self.end_b
+            && !self.looks_ahead()
+        {
+            return self.search_held(py);
+        }
+        self.search_buffered(py)
+    }
+
+    /// One engine call with the GIL held, as `split` and `sub` make, and no
+    /// buffer; the bytes it covers count towards the gate.
+    ///
+    /// Never inlined, so that this is the only instance of
+    /// `step_one::<false>`; see `step_one`.
+    #[inline(never)]
+    fn search_held(&mut self, py: Python<'_>) -> PyResult<Option<Match>> {
+        self.step_one::<false>(py)
+    }
+
+    /// The pulls `search` does not hand to `search_held`: one served from the
+    /// buffer, a refill, the end of the scan, and the pull after a refill
+    /// that unwound (`refilling` is still set, so the buffer is dropped
+    /// first). Never inlined, to keep `search` small; each arm returns the
+    /// `Match` it builds directly, as in `step_one`.
+    #[inline(never)]
+    fn search_buffered(&mut self, py: Python<'_>) -> PyResult<Option<Match>> {
         if self.ahead.refilling {
             self.ahead.discard();
         }
-        let found = match self.ahead.pop() {
-            Some(found) => found,
+        if let Some((byte_end, spans)) = self.ahead.pop() {
+            return Ok(Some(self.take(py, byte_end, spans)));
+        }
+        if self.done || self.scan > self.end_b || self.ahead.exhausted {
+            self.done = true;
+            return Ok(None);
+        }
+        if !self.looks_ahead() {
+            return self.search_held(py);
+        }
+        match self.refill(py)? {
+            Some((byte_end, spans)) => Ok(Some(self.take(py, byte_end, spans))),
             None => {
-                if self.done || self.scan > self.end_b || self.ahead.exhausted {
-                    self.done = true;
-                    return Ok(None);
-                }
-                if !self.looks_ahead() {
-                    // One engine call with the GIL held, as `split` and `sub`
-                    // make, and no buffer; the bytes it covers count towards
-                    // the gate.
-                    return self.step_one::<false>(py);
-                }
-                match self.refill(py)? {
-                    Some(found) => found,
-                    None => {
-                        self.done = true;
-                        return Ok(None);
-                    }
-                }
+                self.done = true;
+                Ok(None)
             }
-        };
-        Ok(Some(self.take(py, found)))
+        }
     }
 
     /// Where the next search begins: after an empty match, `scan` is behind
     /// it.
+    #[inline(always)]
     fn begin(&self) -> usize {
         self.pending.unwrap_or(self.scan)
     }
 
     /// Whether the next refill releases the GIL and looks ahead: the scan
-    /// has covered the 4 KiB gate and as much text is left.
+    /// has covered the 4 KiB gate and as much text is left. `search` and
+    /// `search_buffered` both decide by this, so the pull that holds the GIL
+    /// is the negation of the pull that refills.
+    #[inline(always)]
     fn looks_ahead(&self) -> bool {
         let window = self.end_b - self.begin().min(self.end_b);
         detaches(self.ahead.covered >= GIL_RELEASE_MIN_HAY, window)
     }
 
     /// Find the next matches from the cursor, with the GIL released: the
-    /// first is returned, the rest are buffered. `search` calls this when
+    /// first is returned, the rest are buffered. `search_buffered` calls this when
     /// the scan so far has covered at least the 4 KiB gate and as much text
     /// is left ([`Self::looks_ahead`]); the haystack cannot change under it
     /// (a bytes-like input is a snapshot, a `str` is immutable).
@@ -3702,10 +3756,22 @@ impl ScanCursor {
     /// of the unanchored search, or with `ANCHORED` the one starting exactly
     /// at the cursor. A miss ends the scan.
     ///
-    /// Inlined with `take`: out of line, the 160-byte `Match` and its
+    /// Inlined with `take`: out of line, the 152-byte `Match` and its
     /// `Spans` are copied through each return. That costs a scanner pull
     /// served from the buffer about 17 ns (127 -> 110 ns, dense haystack),
-    /// a finditer one about 2 ns; a pull that holds the GIL is unchanged.
+    /// a finditer one about 2 ns. Each arm returns its `Match` directly,
+    /// not through a tail the two arms share.
+    ///
+    /// The pull that holds the GIL must not depend on the inliner. `search`
+    /// calls `search_held`, the one instance of `step_one::<false>`, which
+    /// is never inlined, so its callers' size does not matter. An
+    /// `#[inline(always)]` on `step_one` does not reach its closures, so
+    /// these are marked too: `per_step`, `cpython_step`, `anchored_step`,
+    /// `step_source`, `next_boundary` and the closures passed to them. Left
+    /// to the inliner, the closures went out of line with a second call
+    /// site or a bigger caller (`nm` shows them; see `dev.md`).
+    /// `captures_spans_*` and `anchored_spans` are never inlined, so the
+    /// engine call is one fixed call.
     #[inline(always)]
     fn step_one<const ANCHORED: bool>(&mut self, py: Python<'_>) -> PyResult<Option<Match>> {
         let re_ref = self.re.bind(py).get();
@@ -3718,7 +3784,7 @@ impl ScanCursor {
         let (scan, mut pending) = (self.scan, self.pending);
         let begin = self.begin();
         let mut walk = (self.bytes_seen, self.chars_seen);
-        let found = match (&re_ref.inner, self.bytes_mode) {
+        match (&re_ref.inner, self.bytes_mode) {
             (Inner::Text(engine), false) => {
                 let bound = self.string.bind(py);
                 let s: &str = match &self.utf8 {
@@ -3727,22 +3793,37 @@ impl ScanCursor {
                 };
                 let hay = &s[..self.end_b];
                 let convert = (!crate::utf8::is_ascii_obj(bound)).then_some(hay);
-                per_step(|| match start_engine {
-                    Some(start_engine) => {
-                        anchored_step(hay.as_bytes(), scan, &mut pending, retry, |at| {
-                            anchored_spans(start_engine, hay.as_bytes(), at)
-                        })
-                    }
-                    None => cpython_step(
-                        hay.as_bytes(),
-                        scan,
-                        &mut pending,
-                        |at| captures_spans_text(engine, hay, at),
-                        retry,
-                        |p| next_boundary(s, p),
-                    ),
-                })
-                .map(|mut spans| (to_py_units(convert, &mut walk, &mut spans), spans))
+                let found = per_step(
+                    #[inline(always)]
+                    || match start_engine {
+                        Some(start_engine) => anchored_step(
+                            hay.as_bytes(),
+                            scan,
+                            &mut pending,
+                            retry,
+                            #[inline(always)]
+                            |at| anchored_spans(start_engine, hay.as_bytes(), at),
+                        ),
+                        None => cpython_step(
+                            hay.as_bytes(),
+                            scan,
+                            &mut pending,
+                            #[inline(always)]
+                            |at| captures_spans_text(engine, hay, at),
+                            retry,
+                            #[inline(always)]
+                            |p| next_boundary(s, p),
+                        ),
+                    },
+                );
+                let Some(mut spans) = found else {
+                    return Ok(self.end_scan(pending));
+                };
+                let byte_end = to_py_units(convert, &mut walk, &mut spans);
+                if !ANCHORED {
+                    self.count_found(byte_end, begin);
+                }
+                Ok(Some(self.take(py, byte_end, spans)))
             }
             (Inner::Bytes(engine), true) => {
                 let snapshot_bound;
@@ -3758,34 +3839,56 @@ impl ScanCursor {
                     }
                 };
                 let hay = &b[..self.end_b];
-                per_step(|| match start_engine {
-                    Some(start_engine) => anchored_step(hay, scan, &mut pending, retry, |at| {
-                        anchored_spans(start_engine, hay, at)
-                    }),
-                    None => cpython_step(
-                        hay,
-                        scan,
-                        &mut pending,
-                        |at| captures_spans_bytes(engine, hay, at),
-                        retry,
-                        |p| p + 1,
-                    ),
-                })
-                .map(|mut spans| (to_py_units(None, &mut walk, &mut spans), spans))
+                let found = per_step(
+                    #[inline(always)]
+                    || match start_engine {
+                        Some(start_engine) => anchored_step(
+                            hay,
+                            scan,
+                            &mut pending,
+                            retry,
+                            #[inline(always)]
+                            |at| anchored_spans(start_engine, hay, at),
+                        ),
+                        None => cpython_step(
+                            hay,
+                            scan,
+                            &mut pending,
+                            #[inline(always)]
+                            |at| captures_spans_bytes(engine, hay, at),
+                            retry,
+                            #[inline(always)]
+                            |p| p + 1,
+                        ),
+                    },
+                );
+                let Some(mut spans) = found else {
+                    return Ok(self.end_scan(pending));
+                };
+                let byte_end = to_py_units(None, &mut walk, &mut spans);
+                if !ANCHORED {
+                    self.count_found(byte_end, begin);
+                }
+                Ok(Some(self.take(py, byte_end, spans)))
             }
-            _ => None,
-        };
-        let Some(found) = found else {
-            self.pending = pending;
-            self.done = true;
-            return Ok(None);
-        };
-        if !ANCHORED {
-            let covered = found.0.saturating_sub(begin);
-            self.ahead.covered = self.ahead.covered.saturating_add(covered);
-            self.ahead.fetched += 1;
+            _ => Ok(self.end_scan(pending)),
         }
-        Ok(Some(self.take(py, found)))
+    }
+
+    /// A step found no match: the scan is over.
+    #[inline(always)]
+    fn end_scan(&mut self, pending: Option<usize>) -> Option<Match> {
+        self.pending = pending;
+        self.done = true;
+        None
+    }
+
+    /// Count a match found with the GIL held towards the gate.
+    #[inline(always)]
+    fn count_found(&mut self, byte_end: usize, begin: usize) {
+        let covered = byte_end.saturating_sub(begin);
+        self.ahead.covered = self.ahead.covered.saturating_add(covered);
+        self.ahead.fetched += 1;
     }
 
     /// Move the cursor past a match and build it: the retry is armed after
@@ -3793,7 +3896,7 @@ impl ScanCursor {
     ///
     /// Inlined with `step_one`, see there.
     #[inline(always)]
-    fn take(&mut self, py: Python<'_>, (byte_end, spans): Taken) -> Match {
+    fn take(&mut self, py: Python<'_>, byte_end: usize, spans: Spans) -> Match {
         let (start, end) = spans[0].expect("group 0 always matches");
         if start == end {
             self.pending = Some(byte_end);
@@ -3824,7 +3927,25 @@ impl ScanCursor {
 /// the first to finish, as it would wait for the GIL in `re`. A shared
 /// borrow is not another scan but a thread reading `pattern`, which
 /// is a plain attribute in `re`: that is waited for on every build.
+///
+/// Only the uncontended borrow is inlined into the pull; the wait loop is
+/// out of line and cold, so it does not grow the caller.
+#[inline(always)]
 fn borrow_scan<'py, T>(slf: &Bound<'py, T>) -> PyResult<PyRefMut<'py, T>>
+where
+    T: pyo3::PyClass<Frozen = pyo3::pyclass::boolean_struct::False>,
+{
+    match slf.try_borrow_mut() {
+        Ok(guard) => Ok(guard),
+        Err(_) => borrow_scan_wait(slf),
+    }
+}
+
+/// The contended case of [`borrow_scan`]: wait for the other thread's pull,
+/// or raise.
+#[cold]
+#[inline(never)]
+fn borrow_scan_wait<'py, T>(slf: &Bound<'py, T>) -> PyResult<PyRefMut<'py, T>>
 where
     T: pyo3::PyClass<Frozen = pyo3::pyclass::boolean_struct::False>,
 {

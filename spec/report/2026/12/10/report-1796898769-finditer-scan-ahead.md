@@ -244,6 +244,28 @@ Resolution: AC1 and AC2 as written. AC3: the decision is recorded in `spec/docs/
   v1-v3, finditer 99.4 -> 96.7 ns) did not carry over to the real code: the
   inlining only helps when the rest of `search` is absent. The `.so` grows
   by 16 bytes (2,081,632 -> 2,081,648).
+- Inlining of the pull that holds the GIL no longer left to the compiler
+  (2026-12-22, on e00af75). `step_one`'s closures went out of line with a
+  second call site of `step_one::<false>` or a bigger `search` (+2.5 ns
+  finditer, +0.9 ns scanner per held pull against the same build with the
+  attributes; Evidence below). Now `ScanCursor::search` only recognizes the
+  pull (`looks_ahead`, also what `search_buffered` asks, so the two cannot
+  disagree) and calls `search_held`, the only instance of
+  `step_one::<false>`, which is `#[inline(never)]`, as is `search_buffered`;
+  `per_step`, `cpython_step`, `anchored_step`, `step_source`,
+  `next_boundary` and the closures `step_one` passes them are
+  `#[inline(always)]`; `captures_spans_*` and `anchored_spans` are
+  `#[inline(never)]`, so the engine call is one fixed call. Each arm of
+  `step_one` returns its `Match` directly and `take` takes the end and the
+  spans as two arguments, so the `Match` is not moved through a tail the
+  arms share (no measurement of that choice alone). `borrow_scan` is the
+  uncontended `try_borrow_mut` inline and the wait loop is a cold function.
+  What is shown: none of the step symbols is outlined in the builds tried
+  (the paragraph "Inlining made deterministic" below). A spread of up to
+  2.8 ns and 39 instructions between those builds remains, and its cause
+  is not isolated. `split`, `sub` and `findall` share `cpython_step` and
+  `step_source`; their instructions are within +0.2% of e00af75. The
+  `.so` is 2,081,632 bytes, 16 smaller than e00af75's (2,081,648).
 - `tests/test_scan_ahead.py` (686 tests): `finditer` and the scanner equal
   `re` on 12 patterns (zero-width included) in `str` and `bytes`, on
   windows, on `bytes`/`bytearray`/`memoryview`, on partly drained
@@ -544,6 +566,122 @@ and 8 threads; no other form is above its floor by more than its interval.
 `finditer-first` at 4 and 8 threads is a call of about 1 us, and its
 interval and floor are wider than any ratio on the row.
 
+Inlining made deterministic, 2026-12-22 (macOS, Python 3.15, release builds
+from a tree with `touch src/*.rs` before each build, `.so` md5 values
+compared; wall per pull is the minimum of 9 alternating processes,
+instructions the minimum of 5). "e00af75" is the tree the change starts
+from, "eF3" the same structure with the helpers left to the inliner. Pattern
+`a`, `bytes`; 1,000 held pulls, or the dense `b"a " * 200000` loop, or the
+1,023 pulls after a refill; the pull served from the buffer is a pop, main
+searches there.
+
+| | main | e00af75 | eF3 | change |
+|---|---|---|---|---|
+| finditer held, wall per pull | 90.5 ns | 99.7 ns | 95.8 ns | 95.0 ns |
+| scanner held, wall per pull | 91.4 ns | 106.8 ns | 96.5 ns | 94.9 ns |
+| finditer held, instructions per pull | 1,887 | 2,020 | 1,946 | 1,949 |
+| scanner held, instructions per pull | 1,908 | 2,051 | 1,945 | 1,973 |
+| finditer dense, wall per pull | 99.8 ns | 111.3 ns | 105.9 ns | 104.5 ns |
+| scanner dense, wall per pull | 100.7 ns | 116.0 ns | 106.8 ns | 106.9 ns |
+| finditer, pull from the buffer | 90.5 ns | 76.7 ns | 75.6 ns | 74.9 ns |
+| scanner, pull from the buffer | 91.0 ns | 81.2 ns | 77.6 ns | 76.9 ns |
+| refill pull (1,023 matches) | 0.08 us | 22.9 us | 22.8 us | 22.9 us |
+| `split`, 100 KB, per call | 941 us | 956 us | 939 us | 945 us |
+| `sub`, 100 KB | 261 us | 260 us | 256 us | 255 us |
+| `sub` with a callable | 3,158 us | 3,148 us | 3,113 us | 3,134 us |
+| `findall` | 984 us | 980 us | 978 us | 1,003 us |
+| `next(finditer)`, `scanner.match()` | 0.22, 0.20 us | 0.22, 0.22 us | 0.22, 0.21 us | 0.22, 0.21 us |
+
+`findall` is +2.6% over eF3 in this run and +1.5% in a second one (989
+against 974 us) while its instructions are equal (14,981M against 14,966M for
+eF3 and 14,981M for main, over 700 calls of each; `split` 14,646M, 14,628M,
+14,632M; `sub` 3,618M for the change, 3,612M for eF3, 3,612M for main and
+3,612M for e00af75, `sub` with a callable 42,876M, 42,925M, 42,922M,
+42,872M; minimum of 5 processes, `/usr/bin/time -l`). That is consistent
+with code layout, not shown to be. A held pull is still +4.5 ns (finditer)
+and +3.5 ns (scanner) and +62 to +65 instructions above main in the table
+above, and a pull from the buffer is about 15 ns faster than main's search;
+the change does not close the held gap.
+
+Determinism, on builds with symbols (`strip = false`): `nm -n` lists no
+`step_one`, `cpython_step`, `anchored_step`, `step_source`, `per_step` or
+`next_boundary` symbol in the tree itself, and in builds with one more call
+site of `step_one::<false>` (in `search_buffered`), with a bigger `search`
+(the buffer's pop inline), and with both. eF3 with one more call site and
+none of the attributes has two `step_one` closure symbols (`E0`, `Es_0`).
+Against the build with one more call site and the attributes it is +2.5 ns
+(finditer) and +0.9 ns (scanner) per held pull and +31 / +9 instructions.
+
+| Build | finditer / scanner wall per held pull | instructions |
+|---|---|---|
+| tree | 92.5 / 94.2 ns | 1,946 / 1,952 |
+| one more call site | 94.0 / 96.1 ns | 1,945 / 1,968 |
+| bigger `search` | 94.8 / 96.1 ns | 1,956 / 1,956 |
+| both | 95.3 / 95.5 ns | 1,985 / 1,959 |
+| eF3 plus one more call site (closures out of line) | 96.5 / 97.0 ns | 1,976 / 1,977 |
+| main | 91.0 / 92.4 ns | 1,887 / 1,908 |
+
+The perturbed builds with the attributes stay within 2.8 ns of the tree
+(the "tree" row is the build with symbols, a separate run from the table
+above) and their pulls from the buffer within 2.3 ns (74.9 to 77.2 ns
+finditer, 77.2 to 78.7 ns scanner, three of the builds); they execute up to
+39 instructions more (2%) and take up to 2.8 ns longer (3%). Across this
+change's builds a held pull is +1.5 to +4.6 ns above the main measured
+nearby (finditer / scanner: the tree +1.5 / +1.8 and +2.0 / +4.6 with symbols
+in two runs, +4.5 / +3.5 stripped; the perturbed builds +3.0 to +4.3 / +3.1 to
++3.7). The cause of that spread is not
+isolated. Two builds of the same code that differ only in the line numbers
+in panic messages (comments changed) measured 1,969 and 1,942 instructions
+per finditer held pull (1,976 and 1,948 scanner), so a spread of that size
+exists between builds with no change to the code. Forcing the chain through
+`Engine::with` inline (an `#[inline(always)]` on `with`, `drive` and the
+closures of `captures_spans_*`) was 3 to 5 ns slower than leaving the
+engine call a call, and is not in the change. `ab.py` was not run for this
+change.
+
+Short calls, since `captures_spans_*` and `anchored_spans` are now
+`#[inline(never)]` for `search`, `match`, `prefixmatch` and `fullmatch`
+too. Pattern `a(b)` (`a(b)c` for `fullmatch`) on 4-6 byte haystacks, text
+and `bytes`, hit and miss; e00af75 against the change (stripped builds), and
+the e00af75 binary against itself ("A/A"). Wall: the minimum of 7 processes
+of the best of 7 runs of 100,000 calls, alternating the builds. Instructions:
+the minimum of 5 processes, per call from runs of 200,000 and 20,000
+calls. Command: `shortm.py SIDES ROUNDS wall|instr` (throwaway script).
+
+| Call | wall e00af75 / change / A/A (ns) | instructions e00af75 / change |
+|---|---|---|
+| `search` str hit | 155.5 / 154.5 / 156.1 | 3,028 / 3,015 |
+| `search` str miss | 61.5 / 61.2 / 61.6 | 1,412 / 1,421 |
+| `search` bytes hit | 142.2 / 143.2 / 141.8 | 2,796 / 2,798 |
+| `search` bytes miss | 55.3 / 55.3 / 55.4 | 1,283 / 1,279 |
+| `match` str hit | 133.0 / 133.6 / 132.9 | 2,462 / 2,458 |
+| `match` str miss | 64.1 / 65.4 / 64.4 | 1,470 / 1,473 |
+| `match` bytes hit | 117.9 / 117.6 / 118.3 | 2,261 / 2,250 |
+| `match` bytes miss | 58.2 / 58.0 / 58.6 | 1,338 / 1,324 |
+| `prefixmatch` str hit | 132.9 / 133.8 / 133.6 | 2,457 / 2,453 |
+| `prefixmatch` str miss | 64.7 / 65.2 / 65.1 | 1,474 / 1,474 |
+| `prefixmatch` bytes hit | 119.5 / 118.0 / 118.5 | 2,265 / 2,266 |
+| `prefixmatch` bytes miss | 58.3 / 58.1 / 58.6 | 1,337 / 1,341 |
+| `fullmatch` str hit | 133.0 / 132.0 / 132.4 | 2,488 / 2,512 |
+| `fullmatch` str miss | 70.6 / 69.9 / 70.3 | 1,553 / 1,549 |
+| `fullmatch` bytes hit | 122.4 / 121.9 / 122.9 | 2,325 / 2,314 |
+| `fullmatch` bytes miss | 63.5 / 63.2 / 63.8 | 1,414 / 1,413 |
+
+Instructions differ by -1.1% to +1.0% (the A/A spread is up to 14, on
+`fullmatch` str hit). Wall differs by -1.5 to +1.3 ns, and the A/A spread is
+up to 1.0 ns. The calls that are slower are `search` bytes hit (+1.0 ns,
++0.7%), `prefixmatch` str hit (+0.9 ns) and `match` str (+0.6 ns on a hit
+and +1.3 ns on a miss here). In 15 further rounds `match` str is +1.3 ns
+(+1.0%) on a hit and +0.8 ns (+1.2%) on a miss (131.8 against 133.1, 64.5
+against 65.3) with an A/A spread of 0.1 ns, so it is the one case beyond the
+spread. `prefixmatch` runs the same function (`match_from`) and shows +0.2 ns
+on a hit and on a miss in those rounds. Against the e00af75 symbol build (11
+rounds) the tree is +2.0 ns on a `match` str hit and +0.9 on a miss; without
+the `#[inline(never)]` of `anchored_spans` and `captures_spans_*` it is +3.8
+and +1.2; in another run without `#[inline(always)]` on `per_step` it is +1.6
+and 0.0 where the tree was +1.5 and +0.7. Neither attribute is the cause;
+the cause is not isolated and no code was changed for it.
+
 `detached` over a 400 KB `bytes` haystack with 69,583 matches: 0 -> 66.
 `count`: 1, unchanged. `next(finditer)`: 0, `searched` 1.
 
@@ -732,8 +870,10 @@ the markers delta is a few percent and no layout floor was measured.
   does later). The probes are the price of the byte bound (about 0.45
   instructions a byte over 60 KiB) and stay. The inlining that was tried
   does not move these forms; the accounting and prelude cost no wall time
-  when removed. What is left is a few ns a pull that no one piece
-  explains; the next step would be restructuring so that the `Match` is
+  when removed. The inlining is no longer left to the compiler (Done,
+  2026-12-22: a held pull is +1.5 to +4.6 ns above main across the builds
+  measured); what is left is a few ns a pull that no one
+  piece explains; the next step would be restructuring so that the `Match` is
   built where the span is found (the `Taken` tuple and the `Spans`
   copies), which would need a measured saving before it is worth the
   change.

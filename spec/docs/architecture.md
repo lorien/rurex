@@ -182,6 +182,20 @@ stored program.
   bytes-like input), so nothing the scan reads can change while the GIL is
   released. On a free-threaded build there is no GIL to release and the change
   is neutral.
+  The pull that holds the GIL is built so that the inliner has little to
+  decide. `ScanCursor::search` only recognizes it (`looks_ahead` is the one
+  predicate that tells it from a refill) and calls `search_held`, the only
+  instance of `step_one::<false>`; `search_buffered` serves the rest. Both
+  are `#[inline(never)]`. `step_one` and `take` are `#[inline(always)]` and
+  so are the step helpers and the closures `step_one` passes them
+  (`per_step`, `cpython_step`, `anchored_step`, `step_source`,
+  `next_boundary`): an `#[inline(always)]` on a function does not reach its
+  closures, and they went out of line with a second call site of `step_one`
+  or a bigger caller. `captures_spans_*` and `anchored_spans` are
+  `#[inline(never)]`, so the engine call from `step_one` is one fixed call.
+  What was shown is that none of these symbols is outlined in the builds
+  tried (`dev.md`); the held pull still varies by a few ns between builds,
+  and the cause is not isolated.
 - `match`/`prefixmatch` and the scanner's `match` ask a lazily built
   start-anchored engine (the `regex-automata` meta engine under the
   `regex` crate, same source and flags) for the match starting exactly

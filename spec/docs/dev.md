@@ -313,6 +313,13 @@ the condition, so an AVX2 helper writes the attribute directly. The
 allowlist also has to keep matching the file
 (`tests/test_simd_target_features.py`).
 
+Whether the compiler inlined a hot path is read from the symbols, not from
+the wall clock: build with `strip = false`, run `nm -n` on the `.so`, and a
+function or closure of the path that has its own symbol went out of line. For
+the GIL-held pull of `finditer` and the scanner, `step_one` and its closures
+must not appear, also in builds with one more call site of `step_one::<false>`
+or a bigger `ScanCursor::search`.
+
 A floor belongs to the host and the build recipe, not to a run, so it is
 measured once and recorded: `benchmarks/floors.py --record FILE` stores the
 `--layout-floor` rows of an `ab.py --json` payload in
