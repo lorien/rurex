@@ -63,10 +63,13 @@ References: ADR-0002, ADR-0004
 - [open] The corpus is deterministic and modest; a randomized
   (seeded) differential fuzzer over generated patterns would be the
   natural next hardening step if drift ever appears.
-- [open] The `fullmatch` fallback path (anchored variant fails to
+- [acted] The `fullmatch` fallback path (anchored variant fails to
   build, e.g. nest-limit patterns) remains untested — constructing
   a triggering pattern is impractical; revisit if the fallback is
-  ever observably hit.
+  ever observably hit. Resolved: the fallback is removed. The wrap is
+  applied to the parsed pattern, so it adds no nesting level, and a
+  trailing verbose comment cannot break it (tested in
+  `tests/test_fullmatch_verbose_comment.py`).
 
 ### Tooling/process
 

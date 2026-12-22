@@ -28,6 +28,16 @@ feature, which the work-counting tests need (see "Work-counting tests").
   `re` module in the test to lock in compatibility.
 - Where they differ (no backreferences/lookaround), assert the documented
   failure mode (`rurex.error`).
+- `tests/test_fullmatch_verbose_comment.py` compares `fullmatch` with `re`
+  on a verbose pattern that ends in a comment, over the rust-regex corpus
+  (`tests/rustregex/corpus.py`) with ` # c` appended. It needs the genuine
+  stdlib `re`, so like the other oracle-based tests it never shares a
+  process with `tests/cpython` (see "Oracle guard"). A pair is skipped when
+  either side rejects the pattern, with or without the comment, or when
+  rurex and `re` disagree on `fullmatch` of the pattern without the
+  comment; the test counts what it compared and fails below a floor.
+  The same file pins a pattern at the engine's size limit, where
+  `fullmatch` must still work.
 
 ### Work-counting tests
 
@@ -193,8 +203,8 @@ directions. Regenerate the ledger with
 corpus re-vendoring, then re-review the diff. When `Cargo.lock`'s
 regex version bumps, re-vendor the corpus at the matching tag and
 re-triage, and also re-check the two engine-config values `Engine::new`
-copies from the crate (`src/engine_cache.rs:107-115`) against the
-new `regex::builders`: the 10 MiB
+copies from the crate (`NFA_SIZE_LIMIT` and `Engine::builder` in
+`src/engine_cache.rs`) against the new `regex::builders`: the 10 MiB
 `nfa_size_limit` and the 2 MiB `hybrid_cache_capacity`. The size limit
 is pinned by `engine_agrees_with_the_regex_crate` (the `\pL{1000}`
 case trips it); the cache capacity is observable from no test at all,

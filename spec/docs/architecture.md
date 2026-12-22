@@ -119,6 +119,21 @@ stored program.
   at the window start, with the text before `pos` still visible to
   `^`/`\b`, so a miss costs what the pattern needs to fail there rather
   than a scan to the next match.
+- `fullmatch` asks a second lazily built engine for the whole window: the
+  parsed pattern between `\A` and `\z`, composed on the parsed pattern
+  and not on its text (`Engine::new_whole`), so a trailing `# comment`
+  under `VERBOSE` or `(?x)` cannot swallow the closing assertion. It
+  keeps the pattern's capture groups and its leftmost-first preference.
+  Both variants are built from the engine source under the pattern's own
+  configuration (`Regex::variant`). The whole-window engine is built
+  with no NFA size limit (`Engine::new_whole`): the main engine has
+  already passed `NFA_SIZE_LIMIT` for the pattern and the two assertions
+  add a constant, so a pattern just under the limit still has a
+  `fullmatch` engine (`tests/test_fullmatch_verbose_comment.py`,
+  `test_fullmatch_works_for_a_pattern_at_the_size_limit`). A variant build
+  that fails for any other reason raises `RuntimeError` with the engine's
+  message, and the message is cached; there is no search-and-compare
+  fallback.
 - `pos`/`endpos` become byte bounds in one place (`text_window`) for
   `search`, `match`, `fullmatch`, `findall`, `finditer`, `count` and the
   scanners. ASCII `str` and `bytes` take the clamped indices as byte

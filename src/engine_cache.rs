@@ -33,7 +33,7 @@
 //! `tp_alloc` object that is 16-byte aligned at best, so a pyclass must
 //! hold an `Engine` behind a `Box`.
 //!
-//! A pattern owns up to three engines: the main one, the anchored
+//! A pattern owns up to three engines: the main one, the whole-haystack
 //! `fullmatch` variant, and the start-anchored one. The
 //! latter two are built lazily, so a pattern that never uses them pays
 //! nothing for them.
@@ -43,10 +43,14 @@ use crate::flags::Config;
 use regex_automata::util::iter::Searcher;
 use regex_automata::util::syntax;
 use regex_automata::{Anchored, Input, MatchKind, PatternID, meta, util::captures::Captures};
+use regex_syntax::hir::{Hir, Look};
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::ptr;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+
+/// The size limit on a compiled program, as `regex::builders` sets it.
+const NFA_SIZE_LIMIT: Option<usize> = Some(10 * (1 << 20));
 
 /// Bundles per engine. Four lets four concurrent searches on one shared
 /// pattern each keep a warm cache; more concurrency uses the busy path.
@@ -102,30 +106,66 @@ impl Engine {
     /// matches are identical. `bytes` selects byte patterns (no UTF-8
     /// requirement on the haystack or the matches).
     pub fn new(pattern: &str, cfg: &Config, bytes: bool) -> Result<Engine, BuildError> {
-        meta::Builder::new()
+        Self::from_build(Self::builder(cfg, bytes, NFA_SIZE_LIMIT).build(pattern))
+    }
+
+    /// The engine for the same pattern and configuration as `new`, but
+    /// matching only the whole haystack: the parsed pattern between `\A`
+    /// and `\z`, which is what `fullmatch` runs.
+    ///
+    /// The wrap is on the parsed pattern, not on its text. Text such as
+    /// `\A(?:` + pattern + `)\z` ends with the pattern's own last line, so
+    /// under verbose mode a trailing comment swallows the closing
+    /// `)\z`; the HIR has no text to swallow.
+    ///
+    /// The program is built with no size limit. The engine built by `new`
+    /// from the same pattern has already passed `NFA_SIZE_LIMIT`, and the
+    /// wrap adds two assertions, a constant: held to the limit again, a
+    /// pattern just under it would compile and then fail in `fullmatch`.
+    pub fn new_whole(pattern: &str, cfg: &Config, bytes: bool) -> Result<Engine, BuildError> {
+        let hir = syntax::parse_with(pattern, &Self::syntax_config(cfg, bytes)).map_err(|e| {
+            BuildError {
+                message: e.to_string(),
+                size_limit: false,
+            }
+        })?;
+        let whole = Hir::concat(vec![Hir::look(Look::Start), hir, Hir::look(Look::End)]);
+        Self::from_build(Self::builder(cfg, bytes, None).build_from_hir(&whole))
+    }
+
+    fn syntax_config(cfg: &Config, bytes: bool) -> syntax::Config {
+        syntax::Config::new()
+            .case_insensitive(cfg.case_insensitive)
+            .multi_line(cfg.multi_line)
+            .dot_matches_new_line(cfg.dot_matches_new_line)
+            .ignore_whitespace(cfg.ignore_whitespace)
+            .unicode(cfg.unicode)
+            .utf8(!bytes)
+    }
+
+    fn builder(cfg: &Config, bytes: bool, nfa_size_limit: Option<usize>) -> meta::Builder {
+        let mut builder = meta::Builder::new();
+        builder
             .configure(
-                // `regex::builders`' own defaults, as of regex 1.13 and
+                // `regex::builders`' own defaults (`NFA_SIZE_LIMIT` and the
+                // lines below), as of regex 1.13 and
                 // regex-automata 0.4.18. The size-limit message is pinned by
                 // `engine_agrees_with_the_regex_crate`; the hybrid cache
                 // capacity is observable from no test at all. Re-check both
                 // lines by hand on a crate bump, as `testing.md`'s re-check
                 // step says.
                 meta::Config::new()
-                    .nfa_size_limit(Some(10 * (1 << 20)))
+                    .nfa_size_limit(nfa_size_limit)
                     .hybrid_cache_capacity(2 * (1 << 20))
                     .match_kind(MatchKind::LeftmostFirst)
                     .utf8_empty(!bytes),
             )
-            .syntax(
-                syntax::Config::new()
-                    .case_insensitive(cfg.case_insensitive)
-                    .multi_line(cfg.multi_line)
-                    .dot_matches_new_line(cfg.dot_matches_new_line)
-                    .ignore_whitespace(cfg.ignore_whitespace)
-                    .unicode(cfg.unicode)
-                    .utf8(!bytes),
-            )
-            .build(pattern)
+            .syntax(Self::syntax_config(cfg, bytes));
+        builder
+    }
+
+    fn from_build(built: Result<meta::Regex, meta::BuildError>) -> Result<Engine, BuildError> {
+        built
             .map(|meta| Engine {
                 meta,
                 handoff: Handoff::new(),
@@ -679,6 +719,37 @@ mod tests {
                     "bytes {pattern:?} with {bits:#07b}"
                 );
             }
+        }
+    }
+
+    /// `new_whole` matches the whole haystack or nothing, whether or not
+    /// the pattern's last line is a verbose comment, and keeps the
+    /// pattern's captures (the leftmost-first preference inside the wrap
+    /// is the pattern's own).
+    #[test]
+    fn new_whole_matches_the_whole_haystack_only() {
+        let verbose = Config {
+            ignore_whitespace: true,
+            ..Config::default()
+        };
+        let plain = Config::default();
+        for (pattern, cfg, hay, whole) in [
+            ("a|ab # c", &verbose, "ab", Some((0, 2))),
+            ("a|ab # c", &verbose, "abc", None),
+            ("a|ab", &plain, "ab", Some((0, 2))),
+            ("a|ab # c", &plain, "ab", None),
+            ("a|ab # c", &plain, "ab # c", Some((0, 6))),
+            ("(a)|(ab) #", &verbose, "ab", Some((0, 2))),
+        ] {
+            let engine = Engine::new_whole(pattern, cfg, false).unwrap();
+            let found = engine.with(|search, _| search.find_iter(hay).next());
+            assert_eq!(
+                found.map(|m| (m.start(), m.end())),
+                whole,
+                "{pattern:?} on {hay:?}"
+            );
+            let plain_groups = Engine::new(pattern, cfg, false).unwrap().captures_len();
+            assert_eq!(engine.captures_len(), plain_groups, "{pattern:?}");
         }
     }
 

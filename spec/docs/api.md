@@ -387,7 +387,7 @@ the Rust extension and never leaks (the rure-python lesson).
   `len(re.findall(...))`.
 - `fullmatch` with `pos > 0` on patterns containing an explicit
   `^`/`\A` anchors at the window start instead of failing (the
-  anchored fallback variant operates on the window); plain
+  whole-window engine operates on the window); plain
   `fullmatch(text)` is unaffected.
 - Under `ASCII` (or `(?a:`) in a `str` pattern, a class that needs Unicode
   matching (it is negated, holds `\S`, `\W` or `\D`, or has a member above
