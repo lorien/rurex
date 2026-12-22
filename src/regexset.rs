@@ -114,18 +114,12 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
         }
     }
 
-    // The engine sees the patterns as `str` patterns are rewritten for it.
-    // A rejected set is explained from the text as
-    // written, which keeps positions (`rejected`).
+    // The engine sees each pattern as `flags::engine_text` rewrites it for
+    // its type. A rejected set is explained from the text as written, which
+    // keeps positions (`rejected`).
     let rewritten: Vec<Option<String>> = texts
         .iter()
-        .map(|text| {
-            if bytes_mode {
-                None
-            } else {
-                flags::engine_text(text, &cfg)
-            }
-        })
+        .map(|text| flags::engine_text(text, &cfg, bytes_mode))
         .collect();
     let refs: Vec<&str> = texts
         .iter()

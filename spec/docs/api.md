@@ -391,13 +391,12 @@ the Rust extension and never leaks (the rure-python lesson).
   `fullmatch(text)` is unaffected.
 - Under `ASCII` (or `(?a:`) in a `str` pattern, a class that needs Unicode
   matching (it is negated, holds `\S`, `\W` or `\D`, or has a member above
-  U+007F) and that holds an unescaped `[`, `&&`, `--` or `~~`, or, with
-  `VERBOSE`, whitespace before its `^`, fails to compile, although `re`
-  accepts it: the engine reads those as nested classes and set
-  operators, so the rewrite leaves the class alone. Examples:
-  `[^a&&b]`, `[^+--]`, `[a[^b]]`, `(?x)[ ^a]`. Escape the character
-  (`[^a\&&b]`, `[^+\-\-]`, `[a\[^b]]`) or write the `^` right after the
-  `[`. Without `ASCII` such a class compiles, with the engine's meaning.
+  U+007F) and that holds an unescaped `[`, `&&`, `--` or `~~` fails to
+  compile, although `re` accepts it: the engine reads those as nested
+  classes and set operators, so the rewrite leaves the class alone.
+  Examples: `[^a&&b]`, `[^+--]`, `[a[^b]]`. Escape the character
+  (`[^a\&&b]`, `[^+\-\-]`, `[a\[^b]]`). Without `ASCII` such a class
+  compiles, with the engine's meaning.
   This limit is intentional. `re` reads these characters as literals, so
   a pattern from `re` that compiled with the engine's meaning would match
   different text without an error. The compile error makes the user
@@ -412,8 +411,29 @@ the Rust extension and never leaks (the rure-python lesson).
 - Pattern text must be valid UTF-8, including for `bytes` patterns
   (raw non-UTF-8 bytes in the pattern are rejected; `\xNN` escapes
   produce raw-byte matching under the ASCII default).
-- Under `VERBOSE`, the engine ignores Unicode whitespace (e.g.
-  `\x85`, `\xa0`); `re` ignores ASCII whitespace only.
+- A class that starts with `]` and has a `-` right after it (`[]-a]`,
+  `[^]-a]`) is a range from `]` in `re` and the three members `]`, `-` and
+  `a` in the engine, with or without `VERBOSE`.
+- Under `VERBOSE` (the flag, or `(?x)` and `(?x:` in the pattern), a
+  character class reads whitespace and `#` as members, as `re` does:
+  `[a ]` matches a space, `[a#]` a `#`, `[ -#]` is the range from space to
+  `#`, `[ ^a]` is no negation, and an escaped space or `\#` is the same
+  member. This holds for `str` and `bytes` patterns, with or without
+  `ASCII`, in `compile` and in `compile_set`
+  (`flags::spell_verbose_members`, called by `flags::engine_text`).
+  Three differences remain:
+  - Outside a class the engine's rules stand: it ignores Unicode
+    whitespace (e.g. `\x85`, `\xa0`), where `re` ignores ASCII whitespace
+    only.
+  - A class that holds an unescaped `[`, `&&`, `--` or `~~` keeps the
+    engine's reading under `VERBOSE` too (see the `ASCII` entry above):
+    the engine skips the whitespace and `#` comments in it, and `re` reads
+    them as members. `[a [b] ]` is a class of `a` and `b`.
+  - A `bytes` class that holds a non-ASCII character is read as the
+    engine reads it: the engine rejects such a character, except Unicode
+    whitespace, which it skips under `VERBOSE` (a class holding the two
+    UTF-8 bytes of U+00A0 matches neither byte). Write those bytes as
+    `\xNN` escapes.
 - Stacked quantifiers (`a**`, `a*{1,2}`) are rejected as
   `multiple repeat`, like `re`, in `compile`, the module functions and
   each pattern of `compile_set`. A `{` is a counted quantifier only as

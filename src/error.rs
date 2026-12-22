@@ -111,15 +111,15 @@ pub(crate) fn make_error(
 /// Rewrite a `regex-syntax` parse error to the message and byte offset
 /// CPython's `re` reports, for the kinds where they differ. Returns
 /// `None` to keep the engine's own wording. `pattern` is the (already
-/// inline-flag-adjusted) source the engine sees.
+/// inline-flag-adjusted) source, and `at` the offset in it where the
+/// engine's error starts.
 pub(crate) fn cppythonize_ast(
     kind: &regex_syntax::ast::ErrorKind,
-    span: &regex_syntax::ast::Span,
+    at: usize,
     pattern: &str,
     bytes_mode: bool,
 ) -> Option<(String, usize)> {
     use regex_syntax::ast::ErrorKind as K;
-    let at = span.start.offset;
     let rest = &pattern[at.min(pattern.len())..];
     match kind {
         K::ClassUnclosed => Some(("unterminated character set".to_string(), at)),
@@ -460,11 +460,9 @@ fn group_redefinition(pattern: &str, at: usize) -> (String, usize) {
 /// Translate-kind rewrites (post-parse semantic errors).
 pub(crate) fn cppythonize_hir(
     kind: &regex_syntax::hir::ErrorKind,
-    span: &regex_syntax::ast::Span,
-    _pattern: &str,
+    at: usize,
 ) -> Option<(String, usize)> {
     use regex_syntax::hir::ErrorKind as K;
-    let at = span.start.offset;
     match kind {
         K::UnicodePropertyNotFound => Some(("bad escape \\p".to_string(), at)),
         _ => None,

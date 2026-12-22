@@ -49,8 +49,8 @@ import rurex as re        # that's it
   emulate `re`)
 - Capture groups in unbounded loops report the last non-empty
   iteration: `^((x|y)*)*` gives `"xyy"` where `re` gives `""`
-- Under `VERBOSE`, Unicode whitespace is ignored too (`re` ignores
-  ASCII only)
+- Under `VERBOSE`, Unicode whitespace outside a character class is
+  ignored too (`re` ignores ASCII only)
 
 Compatibility is verified continuously against a vendored, pinned
 copy of CPython's `re` test suite plus a differential suite; every

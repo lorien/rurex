@@ -55,7 +55,22 @@ rename `(?a:` to `(?-u:`. Both passes change the length of the text, so
 an error that follows a leading flag group or a `(?a:` reports a position
 that differs from `re`'s. This is a known defect.
 
-One text rewrite follows those passes. In a `str` pattern, `\s` and `\S`
+Two text rewrites follow those passes (`flags::engine_text`).
+
+The first is for `str` and `bytes` patterns. Under `VERBOSE` the engine
+skips whitespace and `#` comments inside a class, where `re` reads them
+as members, so `flags::spell_verbose_members` spells each such member,
+range endpoints included, as an escape (`\x20`, `\x23`, `\u00A0` for
+the Unicode whitespace the engine skips; a `bytes` pattern gets the ASCII
+ones only). It follows scoped `(?x:` and `(?-x:` groups and `(?x)`. A
+class that the engine reads differently from `re` for another reason (it
+nests `[` and reads `&&`, `--`, `~~` as set operators) is left as written,
+and the scan resumes where the engine's class ends
+(`flags::engine_class_end`), so what follows it is spelled as it
+would be anywhere else. Text outside a class keeps the engine's verbose
+rules.
+
+The second is for `str` patterns only. `\s` and `\S`
 become `[\s\x1C-\x1F]` and `[^\s\x1C-\x1F]` wherever Unicode matching is
 on (the engine's `\s` lacks the information separators that `re`'s has).
 Where it is off (the `ASCII` flag, or a `(?-u:` group, which `(?a:`
@@ -72,6 +87,12 @@ reported positions use the text from before the rewrite, and
 engine's UTF-8 check off first, so an invalid-UTF-8 error from a
 rewritten-away construct does not hide a real one, then with it on, for
 what the engine still refuses in a class the rewrite leaves as written.
+It parses the text with the verbose class members spelled
+(`regex::validate_pattern`), because the engine skips them: otherwise a
+class such as `[#]` would take the blame for an error after it, an
+unclosed group for one.
+It maps the error's offset back through `flags::original_offset`, and
+builds the message from the text as written.
 `RegexSet` applies the same rewrite, builds the set first and runs the
 validator only on the first pattern that fails to compile alone.
 Parsing every accepted pattern twice is what made rurex 1.4–2.5× the

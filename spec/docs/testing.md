@@ -38,6 +38,20 @@ feature, which the work-counting tests need (see "Work-counting tests").
   comment; the test counts what it compared and fails below a floor.
   The same file pins a pattern at the engine's size limit, where
   `fullmatch` must still work.
+- `tests/test_verbose_class_members.py` compares whitespace and `#` as
+  class members under `VERBOSE` with `re`: the reported rows, ranges, the
+  characters the engine skips (ASCII and Unicode), scoped `(?x:` and
+  `(?-x:` groups, `bytes` patterns, `compile_set`, errors elsewhere in the
+  pattern, and every class body of up to four atoms of a fixed alphabet
+  (for `VERBOSE` alone and with `ASCII` and `IGNORECASE`). The last
+  counts what it compared and fails below a floor. It excludes only
+  the bodies the engine reads differently from `re` for a reason other
+  than verbose mode (`engine_differs` in the file: a body with `--`, a
+  body that starts with `]-` or `^]-`, and the body `^` when a suffix
+  with a `[` follows). The same file pins the answers for classes that
+  the engine reads differently from `re` (`ENGINE_VERBOSE_READING`): they
+  are the answers from before verbose members were spelled. Like the other
+  oracle tests it needs the genuine stdlib `re`.
 
 ### Work-counting tests
 

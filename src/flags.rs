@@ -96,7 +96,9 @@ pub fn translate(flags: u32, bytes_mode: bool) -> Result<Config, String> {
 /// `(?a:` becomes the longer `(?-u:`. The third value records those
 /// moves for [`original_offset`]. The validator still reads the result,
 /// so an error after either change reports a wrong position (a known
-/// defect, `architecture.md`); only the possessive warning maps back.
+/// defect, `architecture.md`); only the possessive warning maps back. (The
+/// validator maps back the moves of `spell_verbose_members`, which it runs
+/// itself on this result.)
 pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32, Shifts), usize> {
     let b = text.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
@@ -219,9 +221,11 @@ pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32, Shif
     ))
 }
 
-/// How `inline_adjust` moved offsets: at each recorded offset of its
-/// output, the text before it was shorter (or longer) than the original
-/// by the recorded amount.
+/// How a rewrite moved offsets: at each recorded offset of its output, the
+/// text before it was shorter (or longer) than its input by the recorded
+/// amount. `inline_adjust` records the text it strips and the `(?a:` it
+/// lengthens; `spell_verbose_members` records each member it spells as a
+/// longer escape.
 #[derive(Default)]
 pub struct Shifts(Vec<(usize, isize)>);
 
@@ -240,8 +244,9 @@ impl Shifts {
     }
 }
 
-/// The offset in the original pattern of the byte at `at` in the output
-/// of `inline_adjust`.
+/// The offset in the input of a rewrite (`inline_adjust` or
+/// `spell_verbose_members`) of the byte at `at` in its output, given the
+/// [`Shifts`] that rewrite returned.
 pub fn original_offset(shifts: &Shifts, at: usize) -> usize {
     let moved: isize = shifts
         .0
@@ -286,7 +291,146 @@ struct Mode {
     icase: bool,
 }
 
-/// Rewrite a validated `str` pattern into the text the engine compiles.
+/// The text the engine compiles for a validated pattern. Returns `None`
+/// when it is the pattern as written.
+///
+/// Under `VERBOSE` the engine ignores whitespace and `#` comments inside a
+/// class, where `re` reads them as members. [`spell_verbose_members`] spells
+/// each as an escape, in a `str` and in a `bytes` pattern. A `str` pattern
+/// then gets the rewrite of [`rewrite_str`], which a `bytes` pattern, with
+/// no Unicode to match and no `re` meaning to restore, never gets.
+///
+/// The result is for the engine only. Error positions come from the text
+/// before the rewrite, because the rewrite moves offsets.
+pub fn engine_text(text: &str, cfg: &Config, bytes_mode: bool) -> Option<String> {
+    let spelled = spell_verbose_members(text, cfg, bytes_mode).map(|(spelled, _)| spelled);
+    if bytes_mode {
+        return spelled;
+    }
+    rewrite_str(spelled.as_deref().unwrap_or(text), cfg).or(spelled)
+}
+
+/// Spell every unescaped whitespace character and `#` that `re` reads as a
+/// class member, in a region where `VERBOSE` is on, as an escape the engine
+/// reads as that member: `\x20`, and `\u00A0` for the Unicode whitespace
+/// that the engine skips too (a `bytes` pattern gets the ASCII ones). A
+/// range endpoint is a member like any other (`[ -#]`). The text outside a
+/// class keeps the engine's verbose rules.
+///
+/// A class that the engine reads differently from `re` for another reason
+/// (`engine_reads_differently`) is left as written, with everything the
+/// engine reads inside it, so the scan resumes where the engine's class
+/// ends (`engine_class_end`). Returns `None` when nothing was spelled,
+/// otherwise the text and the offsets it moved ([`original_offset`] maps
+/// an offset in it back).
+pub fn spell_verbose_members(
+    text: &str,
+    cfg: &Config,
+    bytes_mode: bool,
+) -> Option<(String, Shifts)> {
+    let b = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len() + 16);
+    let mut shifts = Shifts::new();
+    let mut cur = Mode {
+        unicode: cfg.unicode,
+        verbose: cfg.ignore_whitespace,
+        icase: cfg.case_insensitive,
+    };
+    let mut stack: Vec<Mode> = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => {
+                let end = (i + 2).min(b.len());
+                out.extend_from_slice(&b[i..end]);
+                i = end;
+            }
+            b'#' if cur.verbose => {
+                let end = b[i..]
+                    .iter()
+                    .position(|&c| c == b'\n')
+                    .map_or(b.len(), |n| i + n);
+                out.extend_from_slice(&b[i..end]);
+                i = end;
+            }
+            b'[' => {
+                let class = parse_class(text, i, false);
+                let end = if class.engine_differs {
+                    engine_class_end(text, i, cur.verbose)
+                } else {
+                    class.end
+                };
+                if cur.verbose && !class.engine_differs {
+                    spell_members(text, i..end, bytes_mode, &mut out, &mut shifts);
+                } else {
+                    out.extend_from_slice(&b[i..end]);
+                }
+                i = end;
+            }
+            b'(' => {
+                let j = open_group(b, i, &mut cur, &mut stack);
+                out.extend_from_slice(&b[i..j]);
+                i = j;
+            }
+            b')' => {
+                if let Some(outer) = stack.pop() {
+                    cur = outer;
+                }
+                out.push(b')');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    // Only ASCII bytes were inserted, and the copied slices keep their
+    // order, so the output is valid UTF-8.
+    (!shifts.0.is_empty()).then(|| {
+        (
+            String::from_utf8(out).expect("ASCII edits keep UTF-8"),
+            shifts,
+        )
+    })
+}
+
+/// Append the class `text[class]` to `out`, each of its whitespace and `#`
+/// members spelled as an escape, and record how each move shifts offsets.
+fn spell_members(
+    text: &str,
+    class: std::ops::Range<usize>,
+    bytes_mode: bool,
+    out: &mut Vec<u8>,
+    shifts: &mut Shifts,
+) {
+    let mut at = class.start;
+    while at < class.end {
+        let c = text[at..].chars().next().expect("on a character boundary");
+        let member = (c == '#' || c.is_whitespace()) && (c.is_ascii() || !bytes_mode);
+        if c == '\\' {
+            let len = item_len(text, at);
+            out.extend_from_slice(&text.as_bytes()[at..at + len]);
+            at += len;
+        } else if member {
+            let escape = if c.is_ascii() {
+                format!("\\x{:02X}", c as u32)
+            } else {
+                format!("\\u{:04X}", c as u32)
+            };
+            out.extend_from_slice(escape.as_bytes());
+            shifts.add(out.len(), c.len_utf8() as isize - escape.len() as isize);
+            at += c.len_utf8();
+        } else {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            at += c.len_utf8();
+        }
+    }
+}
+
+/// Rewrite a validated `str` pattern, in which `spell_verbose_members` has
+/// already spelled the class members, into the text the engine compiles.
 ///
 /// - Where Unicode matching is on, `\s` and `\S` include and exclude
 ///   U+001C-U+001F as `re` does: `\s` becomes `[\s\x1C-\x1F]` and `\S`
@@ -313,12 +457,12 @@ struct Mode {
 /// know (`[\p{L}]`), is left alone: the rewritten form could compile
 /// where the original must fail. So is a class that the engine reads
 /// differently from `re` (it nests `[` and reads `&&`, `--`, `~~` as set
-/// operators), together with everything the engine reads inside it.
+/// operators), together with everything the engine reads inside it. Such
+/// a class, which `spell_verbose_members` left as written, is scanned as
+/// the engine reads it under `VERBOSE` (whitespace and comments skipped),
+/// so it gets the text it got before verbose members were spelled.
 /// Returns `None` when nothing was rewritten.
-///
-/// The result is for the engine only. Error positions come from the
-/// text before the rewrite, because the rewrite moves offsets.
-pub fn engine_text(text: &str, cfg: &Config) -> Option<String> {
+fn rewrite_str(text: &str, cfg: &Config) -> Option<String> {
     let b = text.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(b.len() + 16);
     let mut rewrote = false;
@@ -535,12 +679,16 @@ struct Class {
     engine_differs: bool,
 }
 
-/// Scan the class that opens at `start` (a `[`) as `re` reads it.
+/// Scan the class that opens at `start` (a `[`).
 ///
-/// Under `verbose` the engine skips whitespace and comments between
-/// items, around a range `-` and after the `[` or `^`. `X-Y` is a range
-/// unless the `-` closes the class, and a `]` that comes first is a
-/// member.
+/// With `verbose` off this is how `re` reads a class, and how
+/// `spell_verbose_members` reads one: whitespace and `#` are members.
+/// `rewrite_str` passes the verbose mode in effect, which makes no
+/// difference to a class `spell_verbose_members` spelled (it holds no
+/// whitespace or `#`) and reads a class it left as written the way the
+/// engine does: it skips whitespace and comments between items, around a
+/// range `-` and after the `[` or `^`. `X-Y` is a range unless the `-`
+/// closes the class, and a `]` that comes first is a member.
 fn parse_class(text: &str, start: usize, verbose: bool) -> Class {
     let b = text.as_bytes();
     let mut at = start + 1;
@@ -560,7 +708,7 @@ fn parse_class(text: &str, start: usize, verbose: bool) -> Class {
                 tail: gap,
                 closed: lo_start < b.len(),
                 end,
-                engine_differs: engine_reads_differently(text, start, end, verbose),
+                engine_differs: engine_reads_differently(text, start, end),
             };
         }
         let lo = (lo_start, lo_start + item_len(text, lo_start));
@@ -575,22 +723,15 @@ fn parse_class(text: &str, start: usize, verbose: bool) -> Class {
 }
 
 /// Whether the engine reads the class `text[start..end]` (it opens with a
-/// `[`) differently from `re`. The engine nests classes (`[a[b]]`), reads
-/// `&&`, `--` and `~~` as set operators, and under `verbose` skips
-/// whitespace before the `^`; `re` reads `[` and the doubled characters as
-/// members and the whitespace as a member too. A rewrite of such a class
+/// `[`) differently from `re`, setting aside the whitespace and `#` that
+/// `spell_verbose_members` spells out. The engine nests classes
+/// (`[a[b]]`) and reads `&&`, `--` and `~~` as set operators; `re` reads
+/// `[` and the doubled characters as members. A rewrite of such a class
 /// would give it the meaning `re` has, which the engine does not give the
 /// unrewritten text, and could misplace the rewrite around it.
-fn engine_reads_differently(text: &str, start: usize, end: usize, verbose: bool) -> bool {
+fn engine_reads_differently(text: &str, start: usize, end: usize) -> bool {
     let b = text.as_bytes();
-    let first = start + 1;
-    if verbose {
-        let at = skip_verbose_space(text, first, true);
-        if at != first && b.get(at) == Some(&b'^') {
-            return true;
-        }
-    }
-    let mut at = first;
+    let mut at = start + 1;
     while at < end {
         match b[at] {
             b'\\' => at += 2,
@@ -1298,7 +1439,7 @@ mod tests {
             ignore_whitespace: verbose,
             ..Config::default()
         };
-        engine_text(text, &cfg)
+        engine_text(text, &cfg, false)
     }
 
     #[test]
@@ -1501,33 +1642,173 @@ mod tests {
     }
 
     #[test]
-    fn verbose_classes_skip_space_and_comments_before_a_range_dash() {
-        // The engine reads these as ranges with a class escape for an
-        // endpoint, so they must stay as they are.
-        for t in [
-            "[\\s -a]",
-            "[A - \\s]",
-            "[\\S -a]",
-            "[\\s #c\n -a]",
-            "[A -#c\n \\s]",
-            "[\\s\n-\na]",
-        ] {
-            assert_eq!(rewrite(t, true, true), None, "{t:?}");
-        }
-        // Without verbose mode the space is a literal, and not a range.
-        assert!(rewrite("[\\s -a]", true, false).is_some());
+    fn verbose_classes_read_whitespace_and_hash_as_members() {
+        // `re` reads the space as a member, so `[\s -a]` is `\s` and the
+        // range ` `-`a`, not a range with a class escape for an endpoint.
+        assert_eq!(
+            rewrite("[\\s -a]", true, true).unwrap(),
+            "[[\\s\\x1C-\\x1F]\\x20-a]"
+        );
+        assert_eq!(
+            rewrite("[A - \\s]", true, true).unwrap(),
+            "[A\\x20-\\x20[\\s\\x1C-\\x1F]]"
+        );
+        // Without verbose mode the space is a literal too, and stays one.
+        assert_eq!(
+            rewrite("[\\s -a]", true, false).unwrap(),
+            "[[\\s\\x1C-\\x1F] -a]"
+        );
         // A `-` that closes the class is a literal, with or without space.
         assert_eq!(
             rewrite("[a \\s #c\n -]", true, true).unwrap(),
-            "[a [\\s\\x1C-\\x1F] #c\n -]"
+            "[a\\x20[\\s\\x1C-\\x1F]\\x20\\x23c\\x0A\\x20-]"
         );
-        // A `]` inside a comment does not close the class.
+        // A `]` after a `#` closes the class: `#` starts no comment there.
         assert_eq!(
             rewrite("[a #]\n \\s]", true, true).unwrap(),
-            "[a #]\n [\\s\\x1C-\\x1F]]"
+            "[a\\x20\\x23]\n [\\s\\x1C-\\x1F]]"
         );
-        // Unicode whitespace counts, as in the engine.
-        assert_eq!(rewrite("[A\u{a0}-\u{a0}\\s]", true, true), None);
+        // Unicode whitespace is a member too, which the engine would skip.
+        assert_eq!(
+            rewrite("[A\u{a0}-\u{a0}\\s]", true, true).unwrap(),
+            "[A\\u00A0-\\u00A0[\\s\\x1C-\\x1F]]"
+        );
+    }
+
+    /// `text` with the members of its verbose classes spelled, for a `str`
+    /// pattern (`bytes` is `false`) or a `bytes` pattern.
+    fn spelled(text: &str, verbose: bool, bytes_mode: bool) -> Option<String> {
+        let cfg = Config {
+            unicode: !bytes_mode,
+            ignore_whitespace: verbose,
+            ..Config::default()
+        };
+        spell_verbose_members(text, &cfg, bytes_mode).map(|(spelled, _)| spelled)
+    }
+
+    #[test]
+    fn verbose_members_are_spelled_where_verbose_mode_is_on() {
+        assert_eq!(spelled("[a ]", true, false).unwrap(), "[a\\x20]");
+        assert_eq!(spelled("[a#]", true, false).unwrap(), "[a\\x23]");
+        assert_eq!(
+            spelled("[ \t\n\r\x0b\x0c]", true, false).unwrap(),
+            "[\\x20\\x09\\x0A\\x0D\\x0B\\x0C]"
+        );
+        assert_eq!(spelled("[ ^a]", true, false).unwrap(), "[\\x20^a]");
+        assert_eq!(spelled("[^ ]", true, false).unwrap(), "[^\\x20]");
+        assert_eq!(spelled("[] ]", true, false).unwrap(), "[]\\x20]");
+        assert_eq!(spelled("[ -#]", true, false).unwrap(), "[\\x20-\\x23]");
+        assert_eq!(
+            spelled("[\u{85}\u{3000}]", true, false).unwrap(),
+            "[\\u0085\\u3000]"
+        );
+        // Not in verbose mode, and an escape is not a member.
+        assert_eq!(spelled("[a #]", false, false), None);
+        assert_eq!(spelled("[a\\ \\#]", true, false), None);
+        assert_eq!(spelled("[\\x20]", true, false), None);
+        // The mode follows scoped flag groups and `(?x)`.
+        assert_eq!(spelled("(?x:[ ])", false, false).unwrap(), "(?x:[\\x20])");
+        assert_eq!(spelled("(?x)[ ]", false, false).unwrap(), "(?x)[\\x20]");
+        assert_eq!(
+            spelled("(?-x:[ ])[ ]", true, false).unwrap(),
+            "(?-x:[ ])[\\x20]"
+        );
+        assert_eq!(spelled("(?x:a)[ ]", false, false), None);
+        // Outside a class and in a comment, the engine's rules stand.
+        assert_eq!(
+            spelled("a [b ] # [c ]\n[d ]", true, false).unwrap(),
+            "a [b\\x20] # [c ]\n[d\\x20]"
+        );
+        assert_eq!(spelled("\\[ [a ]", true, false).unwrap(), "\\[ [a\\x20]");
+    }
+
+    #[test]
+    fn a_bytes_pattern_gets_only_the_ascii_members_spelled() {
+        assert_eq!(spelled("[a #]", true, true).unwrap(), "[a\\x20\\x23]");
+        assert_eq!(spelled("[\u{a0}]", true, true), None);
+        let cfg = Config {
+            ignore_whitespace: true,
+            ..Config::default()
+        };
+        // The rest of the rewrite is for `str` patterns.
+        assert_eq!(engine_text("[^a ]", &cfg, true).unwrap(), "[^a\\x20]");
+        assert_eq!(engine_text("\\s", &cfg, true), None);
+        let unicode = Config {
+            unicode: true,
+            ..cfg
+        };
+        assert_eq!(
+            engine_text("\\s", &unicode, false).unwrap(),
+            "[\\s\\x1C-\\x1F]"
+        );
+    }
+
+    #[test]
+    fn a_class_the_engine_reads_differently_is_left_as_the_engine_reads_it() {
+        // The engine reads the whitespace in these as skipped, and nests
+        // the inner class; `re` does not. They keep the engine's meaning,
+        // and the scan resumes where the engine's class ends.
+        for text in ["[a[b ]]", "[a [b] ]", "[a--b ]", "[a&&b #c\n]", "[a~~ b]"] {
+            assert_eq!(spelled(text, true, false), None, "{text:?}");
+        }
+        assert_eq!(
+            spelled("[a [b] ][c ]", true, false).unwrap(),
+            "[a [b] ][c\\x20]"
+        );
+        assert_eq!(
+            spelled("[[a][ b]][c ]", true, false).unwrap(),
+            "[[a][ b]][c\\x20]"
+        );
+        assert_eq!(
+            spelled("[a--b #]\n]][c ]", true, false).unwrap(),
+            "[a--b #]\n]][c\\x20]"
+        );
+        // The same class with its whitespace spelled is not read differently.
+        assert_eq!(spelled("[a ]", true, false).unwrap(), "[a\\x20]");
+    }
+
+    #[test]
+    fn an_engine_read_class_keeps_the_engines_verbose_reading_in_unicode_mode() {
+        // The engine nests `[` and skips verbose whitespace in these, so its
+        // `-` makes `\s` the end of a range, or not: the rewrite reads the
+        // class as the engine does and gives the text it always gave.
+        for t in [
+            "[\\s -c[d]]",
+            "[-- \\s]",
+            "[-- \\S]",
+            "[--\n\\s]",
+            "[a- \\s[b]]",
+        ] {
+            assert_eq!(rewrite(t, true, true), None, "{t:?}");
+        }
+        assert_eq!(
+            rewrite("[ -\\s[d]]", true, true).unwrap(),
+            "[ -[\\s\\x1C-\\x1F][d]]"
+        );
+        // Without verbose mode the space is a member, as before.
+        assert_eq!(
+            rewrite("[\\s -c[d]]", true, false).unwrap(),
+            "[[\\s\\x1C-\\x1F] -c[d]]"
+        );
+    }
+
+    #[test]
+    fn spelled_offsets_map_back_to_the_pattern_as_written() {
+        let cfg = Config {
+            unicode: true,
+            ignore_whitespace: true,
+            ..Config::default()
+        };
+        let text = "[a #][\u{a0}]x(";
+        let (spelled, shifts) = spell_verbose_members(text, &cfg, false).unwrap();
+        assert_eq!(spelled, "[a\\x20\\x23][\\u00A0]x(");
+        // The offsets of `x`, of `(`, and of the end of the text.
+        for (at_spelled, at_text) in [(spelled.rfind('x').unwrap(), 9), (spelled.len() - 1, 10)] {
+            assert_eq!(original_offset(&shifts, at_spelled), at_text);
+        }
+        // Before the first member, nothing moved.
+        assert_eq!(original_offset(&shifts, 0), 0);
+        assert_eq!(original_offset(&shifts, 2), 2);
     }
 
     #[test]
@@ -1540,11 +1821,14 @@ mod tests {
             rewrite("(?x:a # [\n)\\s", true, false).unwrap(),
             "(?x:a # [\n)[\\s\\x1C-\\x1F]"
         );
-        // `#` is a literal outside verbose mode. Inside a verbose class
-        // the engine reads it as a comment, as the scan does.
+        // `#` is a literal outside verbose mode. Inside a verbose class it
+        // is a member too, as `re` reads it.
         assert!(rewrite("# \\s", true, false).is_some());
         assert!(rewrite("[#]\\s", true, false).is_some());
-        assert_eq!(rewrite("[#]\\s", true, true), None);
+        assert_eq!(
+            rewrite("[#]\\s", true, true).unwrap(),
+            "[\\x23][\\s\\x1C-\\x1F]"
+        );
     }
 
     /// `text` rewritten for a pattern under `ASCII` (`icase` for
@@ -1555,7 +1839,7 @@ mod tests {
             case_insensitive: icase,
             ..Config::default()
         };
-        engine_text(text, &cfg)
+        engine_text(text, &cfg, false)
     }
 
     #[test]
@@ -1604,10 +1888,15 @@ mod tests {
             r"[^a~~b]",
             r"[[:alpha:]\S]",
             r"[a[b[c]]\S]",
-            r"(?x)[ ^]\S]",
+            r"(?x)[a[b ]\S]",
         ] {
             assert_eq!(ascii(t, false), None, "{t:?}");
         }
+        // Under `VERBOSE` the space before the `^` is a member, as in `re`.
+        assert_eq!(
+            ascii(r"(?x)[ ^]\S]", false).unwrap(),
+            r"(?x)[\x20^](?u-i:[^\x09-\x0D\x20])]"
+        );
         // The rewrite resumes where the engine's class ends.
         assert_eq!(
             ascii(r"[a[b[c]]\S]\S.", false).unwrap(),
@@ -1671,7 +1960,7 @@ mod tests {
                 case_insensitive: icase,
                 ..Config::default()
             };
-            engine_text(t, &cfg)
+            engine_text(t, &cfg, false)
         };
         // `(?-u:` (what `(?a:` became) switches the island rewrite on in a
         // Unicode pattern, `(?u:` switches it off in an ASCII one.

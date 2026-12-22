@@ -802,10 +802,12 @@ def test_bytes_patterns_unchanged(pattern, flags):
     assert rx_got.pattern == pattern
 
 
-# Classes that the engine reads differently from `re`: it nests `[`, reads
-# `&&`, `--` and `~~` as set operators and skips verbose whitespace before
-# the `^`. The rewrite cannot model that, so it leaves them as written.
-ENGINE_CLASSES = [r"[[a]\S]", r"[^a--b]", r"[a[^b]]", r"(?x)[ ^a]", r"[^a&&b]", r"[^a~~b]"]
+# Classes that the engine reads differently from `re`: it nests `[` and
+# reads `&&`, `--` and `~~` as set operators. The rewrite cannot model that,
+# so it leaves them as written. (The whitespace before a `^` under
+# `VERBOSE` was one of these: `(?x)[ ^a]` is now read as `re` reads it, see
+# tests/test_verbose_class_members.py.)
+ENGINE_CLASSES = [r"[[a]\S]", r"[^a--b]", r"[a[^b]]", r"[^a&&b]", r"[^a~~b]"]
 
 
 @pytest.mark.parametrize("pattern", ENGINE_CLASSES)

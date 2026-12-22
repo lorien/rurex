@@ -78,11 +78,12 @@
 
 ### Future-task notes
 
-- [open] In verbose mode `rurex.compile("[#]b", rurex.X)` raises
+- [acted] In verbose mode `rurex.compile("[#]b", rurex.X)` raises
   "unterminated character set", where `re` compiles it: the engine reads
   `#` inside a class as a comment. This is a compile-verdict gap in the
   verbose translation, separate from `fullmatch`; the corpus test skips
-  such pairs.
+  such pairs. Resolved by `report-1797937739-verbose-class-members.md`:
+  a class reads whitespace and `#` as members under `VERBOSE`.
 
 ### Tooling/process
 

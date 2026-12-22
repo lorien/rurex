@@ -336,11 +336,12 @@ def test_error_message_and_position_unchanged(pattern):
     assert got.value.colno == want.value.colno
 
 
-# Under VERBOSE the engine skips whitespace and `#` comments inside a
-# class, so it reads `[\s -a]` and `[A - \s]` as ranges with a class
-# escape for an endpoint, an error. The rewrite must not make them
-# compile.
-VERBOSE_RANGES = [
+# Under VERBOSE `re` reads whitespace and `#` inside a class as members, so
+# `[\s -a]` is `\s` and the range ` `-`a`, and `[A - \s]` is `A`, the range
+# ` `-` ` and `\s`. The engine skips them and sees a class escape as the end
+# of a range, an error; rurex spells them out (tests/test_verbose_class_members.py)
+# and the separators stay in `\s`.
+VERBOSE_MEMBERS = [
     "[\\s -a]",
     "[A - \\s]",
     "[\\S -a]",
@@ -352,10 +353,39 @@ VERBOSE_RANGES = [
 ]
 
 
+@pytest.mark.parametrize("pattern", VERBOSE_MEMBERS)
+def test_verbose_class_with_a_class_escape_and_a_space_is_read_as_re_reads_it(pattern):
+    want = stdre.compile(pattern, stdre.VERBOSE)
+    got = rurex.compile(pattern, rurex.VERBOSE)
+    texts = SEPARATORS + [" ", "#", "c", "a", "A", "-", "b", "\n", "\t", "\xa0"]
+    for text in texts:
+        assert (got.fullmatch(text) is None) == (want.fullmatch(text) is None), text
+    assert rurex.compile_set([pattern], rurex.VERBOSE).matches("\x1c") == [
+        want.search("\x1c") is not None
+    ]
+    assert (rurex.fullmatch("(?x)" + pattern, " ") is None) == (
+        want.fullmatch(" ") is None
+    )
+
+
+# A class escape is still an endpoint that `re` rejects when no whitespace
+# comes between it and the dash.
+VERBOSE_RANGES = [
+    "[\\s- a]",
+    "[a -\\s]",
+    "[\\S-a]",
+    "[A - \\S-b]",
+    "[\\s-\n]",
+    "[#\\s-a]",
+]
+
+
 @pytest.mark.parametrize("pattern", VERBOSE_RANGES)
 def test_verbose_class_range_with_a_class_escape_stays_an_error(pattern):
     # `\w` is never rewritten, so its twin gives the unrewritten error.
     twin = pattern.replace("\\s", "\\w").replace("\\S", "\\W")
+    with pytest.raises(stdre.error):
+        stdre.compile(pattern, stdre.VERBOSE)
     with pytest.raises(rurex.error) as want:
         rurex.compile(twin, rurex.VERBOSE)
     with pytest.raises(rurex.error) as got:
@@ -370,7 +400,7 @@ def test_verbose_class_range_with_a_class_escape_stays_an_error(pattern):
 
 @pytest.mark.parametrize(
     "pattern",
-    ["[a \\s]", "[a #c ]\n \\s]", "[\\s -]", "[a \\s\n-]", "[ ^ \\S ]", "[A-Z \\s]"],
+    ["[a \\s]", "[a #c \\s]", "[\\s -]", "[a \\s\n-]", "[ ^ \\s ]", "[A-Z \\s]"],
 )
 def test_verbose_classes_still_get_the_separators(pattern):
     for sep in SEPARATORS:

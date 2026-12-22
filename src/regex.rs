@@ -620,6 +620,12 @@ pub(crate) enum Hay<'a> {
 /// parsed again with the UTF-8 check on, which explains what the engine
 /// still refuses in the text as written (a class that the rewrite leaves
 /// alone). If both accept it, the engine hit a limit.
+///
+/// The parse reads the text with the verbose class members spelled out
+/// (`flags::spell_verbose_members`), as the engine does, so that a class
+/// whose members the engine would skip does not take the blame for an
+/// error elsewhere. An error's offset is mapped back into `text`, and the
+/// message is built from `text`.
 pub(crate) fn validate_pattern(
     py: Python<'_>,
     pattern: &Bound<'_, PyAny>,
@@ -628,6 +634,12 @@ pub(crate) fn validate_pattern(
     bytes_mode: bool,
 ) -> PyResult<()> {
     let checks: &[bool] = if bytes_mode { &[false] } else { &[false, true] };
+    let spelled = flags::spell_verbose_members(text, cfg, bytes_mode);
+    let (parsed, shifts) = match &spelled {
+        Some((spelled, shifts)) => (spelled.as_str(), Some(shifts)),
+        None => (text, None),
+    };
+    let original = |at: usize| shifts.map_or(at, |shifts| flags::original_offset(shifts, at));
     for &utf8 in checks {
         let mut parser = regex_syntax::ParserBuilder::new();
         parser
@@ -637,7 +649,7 @@ pub(crate) fn validate_pattern(
             .ignore_whitespace(cfg.ignore_whitespace)
             .unicode(cfg.unicode)
             .utf8(utf8);
-        let Err(err) = parser.build().parse(text) else {
+        let Err(err) = parser.build().parse(parsed) else {
             continue;
         };
         // kind()/span() exist on the Parse/Translate variants; the
@@ -645,15 +657,17 @@ pub(crate) fn validate_pattern(
         // position-less error.
         let (msg, offset) = match &err {
             regex_syntax::Error::Parse(e) => {
-                match error::cppythonize_ast(e.kind(), e.span(), text, bytes_mode) {
+                let at = original(e.span().start.offset);
+                match error::cppythonize_ast(e.kind(), at, text, bytes_mode) {
                     Some((msg, at)) => (msg, Some(at)),
-                    None => (e.kind().to_string(), Some(e.span().start.offset)),
+                    None => (e.kind().to_string(), Some(at)),
                 }
             }
             regex_syntax::Error::Translate(e) => {
-                match error::cppythonize_hir(e.kind(), e.span(), text) {
+                let at = original(e.span().start.offset);
+                match error::cppythonize_hir(e.kind(), at) {
                     Some((msg, at)) => (msg, Some(at)),
-                    None => (e.kind().to_string(), Some(e.span().start.offset)),
+                    None => (e.kind().to_string(), Some(at)),
                 }
             }
             _ => (err.to_string(), None),
@@ -1350,20 +1364,17 @@ impl Regex {
         let cfg = flags::translate(flags, bytes_mode).map_err(PyValueError::new_err)?;
 
         // The error-path validator sees the adjusted source (`src`), not
-        // the user-visible pattern. A `str` pattern then gets the rewrite
-        // for the engine: the rewrite moves
-        // offsets, so the validator keeps the text before it, and every
-        // later reader of the pattern (prefilter, retry engine) sees
-        // the engine's text.
+        // the user-visible pattern. The engine gets the rewrite of it
+        // (`flags::engine_text`: the verbose class members of a `str` or a
+        // `bytes` pattern, and the rest for a `str` pattern). The rewrite
+        // moves offsets, so the validator keeps the text before it, and
+        // every later reader of the pattern (prefilter, retry engine)
+        // sees the engine's text.
         let text: &str = match &src {
             Pattern::Text(s) => s,
             Pattern::Bytes(b) => std::str::from_utf8(b).expect("checked above"),
         };
-        let rewritten = if bytes_mode {
-            None
-        } else {
-            flags::engine_text(text, &cfg)
-        };
+        let rewritten = flags::engine_text(text, &cfg, bytes_mode);
         let engine_text: &str = rewritten.as_deref().unwrap_or(text);
 
         // Build the engine program first. It parses the pattern itself,
@@ -1399,6 +1410,7 @@ impl Regex {
         };
         let stand_in = !bytes_mode && crate::utf8::pattern_allows_stand_in(text);
         let src = match rewritten {
+            Some(engine_text) if bytes_mode => Pattern::Bytes(engine_text.into_bytes()),
             Some(engine_text) => Pattern::Text(engine_text),
             None => src,
         };
