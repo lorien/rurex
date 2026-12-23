@@ -351,14 +351,41 @@ struct TextView {
     /// view, so no cache fill, and a lone surrogate counts as one
     /// character).
     endpos: usize,
+    /// The `pos` cursor follows this string (`WarmText::has_cursor`), so
+    /// the call records a position in it with `utf8::remember`.
+    cursor: bool,
+}
+
+/// `locate_window`, with the window start recorded as the thread's `pos`
+/// cursor.
+fn text_view(
+    string: &Bound<'_, PyAny>,
+    s: &str,
+    base: usize,
+    pos: usize,
+    endpos: Option<usize>,
+) -> PyResult<Option<TextView>> {
+    let view = locate_window(string, s, base, pos, endpos)?;
+    if let Some(TextView {
+        pb,
+        pc,
+        cursor: true,
+        ..
+    }) = view
+    {
+        crate::utf8::remember(string, pc, pb);
+    }
+    Ok(view)
 }
 
 /// `text_window` for the call sites, which also read the `str`'s header
 /// once for everything they need from it (`utf8::probe`): whether it is
 /// ASCII, its length, and, when `s` is its filled UTF-8 cache, its UCS
 /// units, whose count is a vectorized pass rather than a decode. `None`
-/// when the window is empty or inverted.
-fn text_view(
+/// when the window is empty or inverted. The `pos` cursor is read and not
+/// moved: `text_view` moves it to the window start, `match_from` to the
+/// end of the match.
+fn locate_window(
     string: &Bound<'_, PyAny>,
     s: &str,
     base: usize,
@@ -375,9 +402,7 @@ fn text_view(
     let Some((pb, eb, pc)) = text_window(s, ascii, base, units.as_ref(), pos, endpos) else {
         return Ok(None);
     };
-    if let Some(units) = &units {
-        units.remember(string, pc, pb);
-    }
+    let cursor = units.is_some_and(|units| units.has_cursor());
     let endpos = match probe.as_ref().and_then(|p| p.len()) {
         Some(len) => clamp_endpos(endpos, len),
         None => text_endpos(string, endpos)?,
@@ -388,6 +413,7 @@ fn text_view(
         eb,
         pc,
         endpos,
+        cursor,
     }))
 }
 
@@ -738,15 +764,6 @@ pub(crate) fn validate_pattern(
         return Err(error::make_error(py, &msg, pattern, pos, lineno, colno)?);
     }
     Ok(())
-}
-
-/// An owned handle to `self` from a `PyRef` receiver (used to populate
-/// `Match.re`).
-fn py_handle(slf: &PyRef<'_, Regex>, py: Python<'_>) -> Py<Regex> {
-    slf.into_pyobject(py)
-        .expect("infallible")
-        .to_owned()
-        .unbind()
 }
 
 /// The `TypeError` `re` raises for an object that is not a buffer (or
@@ -1670,24 +1687,36 @@ impl Regex {
                     eb,
                     pc,
                     endpos: ep,
-                }) = text_view(string, s, base, pos, endpos)?
+                    cursor,
+                }) = locate_window(string, s, base, pos, endpos)?
                 else {
                     return Ok(None);
                 };
                 let hay = &s[..eb];
-                let spans = per_step(|| anchored_spans(engine, hay.as_bytes(), pb));
-                Ok(spans.map(|mut sp| {
-                    to_py_spans(s, ascii, (pb, pc), &mut sp);
-                    Match::new(
-                        re,
-                        string.clone().unbind(),
-                        pc,
-                        ep,
-                        sp,
-                        slf.names.clone(),
-                        false,
-                    )
-                }))
+                let Some(mut sp) = per_step(|| anchored_spans(engine, hay.as_bytes(), pb)) else {
+                    if cursor {
+                        crate::utf8::remember(string, pc, pb);
+                    }
+                    return Ok(None);
+                };
+                let (_, end_byte) = sp[0].expect("group 0 always matches");
+                to_py_spans(s, ascii, (pb, pc), &mut sp);
+                if cursor {
+                    // The cursor moves to the match end, where a loop of
+                    // `match(s, m.end())` calls starts next: that call
+                    // finds its `pos` there and counts nothing.
+                    let (_, end) = sp[0].expect("group 0 always matches");
+                    crate::utf8::remember(string, end, end_byte);
+                }
+                Ok(Some(Match::new(
+                    re,
+                    string.clone().unbind(),
+                    pc,
+                    ep,
+                    sp,
+                    slf.names.clone(),
+                    false,
+                )))
             }
             Hay::Bytes(b) => {
                 let Some((pb, eb)) = window(pos, endpos, b.len()) else {
@@ -1738,6 +1767,7 @@ impl Regex {
                     eb,
                     pc,
                     endpos: ep,
+                    ..
                 }) = text_view(string, s, base, pos, endpos)?
                 else {
                     return Ok(None);
@@ -2060,6 +2090,7 @@ impl Regex {
                     eb,
                     pc,
                     endpos: ep,
+                    ..
                 }) = text_view(string, s, base, pos, endpos)?
                 else {
                     return Ok(None);
@@ -2069,20 +2100,21 @@ impl Regex {
                     Inner::Bytes(_) => unreachable!(),
                 };
                 let hay = &s[..eb];
-                let spans =
-                    maybe_detach(py, detach, eb - pb, || captures_spans_text(engine, hay, pb));
-                Ok(spans.map(|mut sp| {
-                    to_py_spans(s, ascii, (pb, pc), &mut sp);
-                    Match::new(
-                        re,
-                        string.clone().unbind(),
-                        pc,
-                        ep,
-                        sp,
-                        slf.names.clone(),
-                        false,
-                    )
-                }))
+                let Some(mut sp) =
+                    maybe_detach(py, detach, eb - pb, || captures_spans_text(engine, hay, pb))
+                else {
+                    return Ok(None);
+                };
+                to_py_spans(s, ascii, (pb, pc), &mut sp);
+                Ok(Some(Match::new(
+                    re,
+                    string.clone().unbind(),
+                    pc,
+                    ep,
+                    sp,
+                    slf.names.clone(),
+                    false,
+                )))
             }
             Hay::Bytes(b) => {
                 let Some((pb, eb)) = window(pos, endpos, b.len()) else {
@@ -2299,15 +2331,14 @@ impl Regex {
         text_signature = "($self, string, pos=0, endpos=None)"
     )]
     fn search<'py>(
-        slf: PyRef<'_, Self>,
+        slf: &Bound<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
         pos: WindowIdx,
         endpos: Option<WindowIdx>,
     ) -> PyResult<Option<Match>> {
-        let this = py_handle(&slf, py);
         Self::search_from(
-            &this,
+            slf.as_unbound(),
             py,
             string,
             window_start(pos.0),
@@ -2323,15 +2354,14 @@ impl Regex {
         text_signature = "($self, string, pos=0, endpos=None)"
     )]
     fn prefixmatch<'py>(
-        slf: PyRef<'_, Self>,
+        slf: &Bound<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
         pos: WindowIdx,
         endpos: Option<WindowIdx>,
     ) -> PyResult<Option<Match>> {
-        let this = py_handle(&slf, py);
         Self::match_from(
-            &this,
+            slf.as_unbound(),
             py,
             string,
             window_start(pos.0),
@@ -2347,15 +2377,14 @@ impl Regex {
         text_signature = "($self, string, pos=0, endpos=None)"
     )]
     fn match_<'py>(
-        slf: PyRef<'_, Self>,
+        slf: &Bound<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
         pos: WindowIdx,
         endpos: Option<WindowIdx>,
     ) -> PyResult<Option<Match>> {
-        let this = py_handle(&slf, py);
         Self::match_from(
-            &this,
+            slf.as_unbound(),
             py,
             string,
             window_start(pos.0),
@@ -2370,7 +2399,7 @@ impl Regex {
         text_signature = "($self, string, pos=0, endpos=None)"
     )]
     fn scanner<'py>(
-        slf: PyRef<'_, Self>,
+        slf: &Bound<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
         pos: WindowIdx,
@@ -2378,16 +2407,16 @@ impl Regex {
     ) -> PyResult<SreScanner> {
         // Same window computation as finditer; the scanner owns its
         // advancing cursor from there.
-        let this = py_handle(&slf, py);
+        let this = slf.as_unbound();
         let it = Self::finditer_from(
-            &this,
+            this,
             py,
             string,
             window_start(pos.0),
             window_end(endpos.map(|e| e.0)),
         )?;
         Ok(SreScanner {
-            re: this,
+            re: this.clone_ref(py),
             cur: it.cur,
         })
     }
@@ -2398,15 +2427,14 @@ impl Regex {
         text_signature = "($self, string, pos=0, endpos=None)"
     )]
     fn fullmatch<'py>(
-        slf: PyRef<'_, Self>,
+        slf: &Bound<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
         pos: WindowIdx,
         endpos: Option<WindowIdx>,
     ) -> PyResult<Option<Match>> {
-        let this = py_handle(&slf, py);
         Self::fullmatch_from(
-            &this,
+            slf.as_unbound(),
             py,
             string,
             window_start(pos.0),
@@ -2420,15 +2448,14 @@ impl Regex {
         text_signature = "($self, string, pos=0, endpos=None)"
     )]
     fn finditer<'py>(
-        slf: PyRef<'_, Self>,
+        slf: &Bound<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
         pos: WindowIdx,
         endpos: Option<WindowIdx>,
     ) -> PyResult<FindIter> {
-        let this = py_handle(&slf, py);
         Self::finditer_from(
-            &this,
+            slf.as_unbound(),
             py,
             string,
             window_start(pos.0),
@@ -2450,15 +2477,14 @@ impl Regex {
         text_signature = "($self, string, pos=0, endpos=None)"
     )]
     fn findall<'py>(
-        slf: PyRef<'_, Self>,
+        slf: &Bound<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
         pos: WindowIdx,
         endpos: Option<WindowIdx>,
     ) -> PyResult<Bound<'py, PyList>> {
-        let this = py_handle(&slf, py);
         Self::findall_from(
-            &this,
+            slf.as_unbound(),
             py,
             string,
             window_start(pos.0),
@@ -2478,14 +2504,14 @@ impl Regex {
         text_signature = "($self, string, pos=0, endpos=None)"
     )]
     fn count<'py>(
-        slf: PyRef<'_, Self>,
+        slf: &Bound<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
         pos: WindowIdx,
         endpos: Option<WindowIdx>,
     ) -> PyResult<usize> {
         Self::count_from(
-            &slf,
+            slf.get(),
             py,
             string,
             window_start(pos.0),
@@ -2497,41 +2523,38 @@ impl Regex {
     /// (None when a group did not participate).
     #[pyo3(signature = (string, maxsplit = 0))]
     fn split<'py>(
-        slf: PyRef<'_, Self>,
+        slf: &Bound<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
         maxsplit: isize,
     ) -> PyResult<Bound<'py, PyList>> {
-        let this = py_handle(&slf, py);
-        Self::split_from(&this, py, string, maxsplit)
+        Self::split_from(slf.as_unbound(), py, string, maxsplit)
     }
 
     /// Substitute matches: `repl` is an `re`-style template string or a
     /// callable receiving each `Match`.
     #[pyo3(signature = (repl, string, count = 0))]
     fn sub(
-        slf: PyRef<'_, Self>,
+        slf: &Bound<'_, Self>,
         py: Python<'_>,
         repl: &Bound<'_, PyAny>,
         string: &Bound<'_, PyAny>,
         count: isize,
     ) -> PyResult<Py<PyAny>> {
-        let this = py_handle(&slf, py);
-        let (result, _) = substitute(&this, py, repl, string, count)?;
+        let (result, _) = substitute(slf.as_unbound(), py, repl, string, count)?;
         Ok(result)
     }
 
     /// Like `sub`, but returns `(result, number_of_substitutions)`.
     #[pyo3(signature = (repl, string, count = 0))]
     fn subn(
-        slf: PyRef<'_, Self>,
+        slf: &Bound<'_, Self>,
         py: Python<'_>,
         repl: &Bound<'_, PyAny>,
         string: &Bound<'_, PyAny>,
         count: isize,
     ) -> PyResult<(Py<PyAny>, usize)> {
-        let this = py_handle(&slf, py);
-        substitute(&this, py, repl, string, count)
+        substitute(slf.as_unbound(), py, repl, string, count)
     }
 
     /// Value equality like `re.Pattern`: same pattern text (str vs

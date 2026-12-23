@@ -211,7 +211,7 @@ stored program.
   offsets directly, so a call costs the same at any `pos`. A non-ASCII
   `str` reports the character index of the window start, and span
   conversion counts from there, never from the text start. For a warm
-  string (`text_view`, when the view is the string's own UTF-8 cache) the
+  string (`locate_window`, when the view is the string's own UTF-8 cache) the
   byte offsets come from a vectorized count over the string's UCS units,
   starting at a per-thread cursor when the string has at least 16,384 units
   (`WarmText`, `CURSOR_AT` and `CURSOR_HOLD` in `src/utf8.rs`). The
@@ -223,10 +223,17 @@ stored program.
   `CURSOR_HOLD` holds it: the hold's destructor clears `CURSOR_AT` first,
   and the old string is released after both cells hold the new entry,
   because its release can run a `str` subclass's `__del__`, which may call
-  back in. `text_view` reads the string's header once (`utf8::probe`, a
+  back in. The last call with `pos > 0` or an `endpos` leaves the cursor at
+  its window start, or, if it was a `match` that matched, at the end of the
+  match. Any other call does not move it. A loop that feeds `m.end()` back
+  as `pos` then counts each match once, for its span, and not again to find
+  the next `pos`. The exception is a first `match` at `pos` 0 with no
+  `endpos`: the call after it counts from the text start or from an older
+  cursor. `locate_window` reads the string's header once (`utf8::probe`, a
   `StrProbe`) and answers from it the window, whether byte and character
-  offsets coincide, and the `endpos` a `Match` reports. Any other view (a
-  cold string is transcoded for the window only, below) walks characters;
+  offsets coincide, and the `endpos` a `Match` reports; `text_view` is
+  `locate_window` plus the cursor move to the window start. Any other view
+  (a cold string is transcoded for the window only, below) walks characters;
   the scanner and `finditer` convert incrementally.
 - `sub`/`subn` take a whole-scan literal path when the parsed template
   has no group reference and the pattern cannot match empty text: one

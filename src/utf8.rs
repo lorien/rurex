@@ -645,11 +645,14 @@ impl Units<'_> {
 /// would hold.
 const CURSOR_MIN_UNITS: usize = 1 << 14;
 
-/// The last large warm string this thread located a `pos` in, and where.
+/// The last large warm string this thread located a `pos` in, and a known
+/// position in it. The last call with `pos > 0` or an `endpos` left it: its
+/// window start, or the end of the match if it was a `match` that matched.
+/// Any other call does not move the cursor.
 ///
 /// The cursor is two thread-locals. `CURSOR_AT` is plain data, so reading
 /// it on every call costs no destructor check: the address of the string
-/// and the character index and byte offset of the last `pos` found in it.
+/// and the character index and byte offset of that position.
 /// `CURSOR_HOLD` owns the strong reference that keeps the string, and so
 /// its address, from being freed and reused by a different string while
 /// `CURSOR_AT` names it: a hit on the address is a hit on the same string,
@@ -722,32 +725,41 @@ impl<'a> WarmText<'a> {
         self.units.utf8_len(from, to)
     }
 
-    /// Record that character `chars` of `string` starts at byte `bytes`,
-    /// for the next call on the same string. Replacing the entry of
-    /// another string releases that string after both cells hold the new
-    /// entry: the release can run a `str` subclass's `__del__`, which may
-    /// call back in.
-    pub(crate) fn remember(&self, string: &Bound<'_, PyAny>, chars: usize, bytes: usize) {
-        if self.len() < CURSOR_MIN_UNITS {
-            return;
-        }
-        let at = string.as_ptr() as usize;
-        if CURSOR_AT.get().0 == at {
-            CURSOR_AT.set((at, chars, bytes));
-            return;
-        }
-        let held = string.cast::<PyString>().expect("a str").clone().unbind();
-        let _released = CURSOR_HOLD
-            .try_with(|hold| {
-                // The cell is not borrowed while the old string is
-                // released, which is after this closure returns.
-                let old = hold.borrow_mut().0.replace(held);
-                CURSOR_AT.set((at, chars, bytes));
-                old
-            })
-            .ok()
-            .flatten();
+    /// Whether the string is large enough for the cursor to follow it: a
+    /// call on it then records a position with `remember`.
+    pub(crate) fn has_cursor(&self) -> bool {
+        self.len() >= CURSOR_MIN_UNITS
     }
+}
+
+/// Move this thread's cursor: character `chars` of `string` starts at byte
+/// `bytes` of its UTF-8 cache. Only for a string whose
+/// `WarmText::has_cursor` is true.
+pub(crate) fn remember(string: &Bound<'_, PyAny>, chars: usize, bytes: usize) {
+    let at = string.as_ptr() as usize;
+    if CURSOR_AT.get().0 == at {
+        CURSOR_AT.set((at, chars, bytes));
+    } else {
+        remember_another(string, chars, bytes);
+    }
+}
+
+/// `remember` when the cursor stands in another string (or in none). That
+/// string is released after both cells hold the new entry: the release can
+/// run a `str` subclass's `__del__`, which may call back in.
+#[cold]
+fn remember_another(string: &Bound<'_, PyAny>, chars: usize, bytes: usize) {
+    let held = string.cast::<PyString>().expect("a str").clone().unbind();
+    let _released = CURSOR_HOLD
+        .try_with(|hold| {
+            // The cell is not borrowed while the old string is
+            // released, which is after this closure returns.
+            let old = hold.borrow_mut().0.replace(held);
+            CURSOR_AT.set((string.as_ptr() as usize, chars, bytes));
+            old
+        })
+        .ok()
+        .flatten();
 }
 
 /// What one read of a `str`'s PEP 393 header says about it, for the
@@ -819,7 +831,7 @@ impl<'py> StrProbe<'py> {
             }
         };
         let mut text = WarmText::new(units);
-        if len >= CURSOR_MIN_UNITS {
+        if text.has_cursor() {
             let (at, chars, bytes) = CURSOR_AT.get();
             if at == obj.as_ptr() as usize {
                 text.anchor = (chars, bytes);

@@ -303,7 +303,7 @@ not instruction count.
 
 ### Future-task notes
 
-- [open] The non-ASCII `match(s, pos)` lexer loop is 1.15-1.17 of `re` after
+- [acted] The non-ASCII `match(s, pos)` lexer loop is 1.15-1.17 of `re` after
   the header-probe and cursor refactor (was 1.18-1.22). The loop executes
   about 100 more instructions per token than the ASCII loop (305.2M against
   284.7M per 200K tokens; `re` 296M), from `text_window`'s unit count, the
@@ -312,14 +312,18 @@ not instruction count.
   is not instruction count (an experiment with relaxed atomics in the
   engine-cache handoff changed nothing). Untried: move the cursor to each
   match's end (about 2 ns), fold `utf8_of_filtered`'s `inspect` into the
-  probe, shrink the `Match` object.
+  probe, shrink the `Match` object. Acted: `match` moves the cursor to its
+  match's end, and the loop is at a median of 1.07-1.11 of `re` in repeated
+  sets (`report-1798018549-match-end-cursor.md`).
 - [open] The window rows of the ticket table are still above `re`
   (`search(s, 900_000, 900_003)`: 1.23-1.31 on a match, 1.21-1.32 on a miss;
   the refactor took the miss row from 104 to 77 ns).
-- [open] The non-ASCII `search` row is marginal against `re` (9 runs span
+- [acted] The non-ASCII `search` row is marginal against `re` (9 runs span
   1.01-1.13; 2505 against 2272 instructions, 1.10). The fixed cost left is
   the same as for the lexer loop above: the header probe, `text_window`'s
-  unit count, the cursor write and the second character count.
+  unit count, the cursor write and the second character count. Acted:
+  `search_from` no longer copies its result through a closure, and the row is
+  0.99-1.04 of `re`.
 - [open] The ticket's absolute numbers (`re` 94 ns, a 35-55 ns gap) did not
   reproduce on macOS 27 with Python 3.15.2: `re`'s ASCII call is 114 ns here
   because `state_fini` frees its mark buffers through the system allocator
