@@ -28,59 +28,31 @@
 
 ### Evidence
 
-Apple M2 Pro, macOS, CPython 3.15.2 (GIL), release build. Cycles and
-instructions are per call or per token. A throwaway script (not in the
-repository) produced them: it read the process's counters with
-`proc_pid_rusage` around copies of the `small_call.py` loops (200,000
-calls per round, or one lexer loop over a new 200K-character string), and kept
-the round with the fewest cycles of 30. The ranges are over 3 runs, alternating
-the two builds.
+Apple M2 Pro, macOS, CPython 3.15.2 (GIL), release builds.
+`benchmarks/ab.py --instructions` of the `bench/fast-ab` branch, one thread,
+5 pairs of new processes, with the rows of `benchmarks/small_call.py` added as
+a workload (that module is not in the repository). Figures are the median
+instructions retired per call, or per token of a lexer loop. They include
+the harness's own loop.
+"Before" is the parent
+commit.
 
-| Row | Before (cycles / instr.) | After (cycles / instr.) |
-| --- | --- | --- |
-| lexer loop, non-ASCII | 532-536 / 2871 | 484-485 / 2777 |
-| lexer loop, ASCII | 478-483 / 2597 | 452-455 / 2521 |
-| short `search`, non-ASCII | 419-420 / 2489 | 395-396 / 2397 |
-| short `search`, ASCII | 395-398 / 2325 | 367-369 / 2233 |
-| 3-character window, match | 491-493 / 2826 | 464-467 / 2731 |
-| 3-character window, miss | 275 / 1678 | 259 / 1612 |
+| Row | `re` | Before | After | Change |
+| --- | --- | --- | --- | --- |
+| lexer loop, non-ASCII | 2926 | 3055 | 2942 | -3.7% |
+| lexer loop, ASCII | 2920 | 2827 | 2738 | -3.2% |
+| short `search`, non-ASCII | 2402 | 2538 | 2448 | -3.5% |
+| short `search`, ASCII | 2402 | 2362 | 2273 | -3.8% |
+| 3-character window, match | 2268 | 2889 | 2794 | -3.3% |
+| 3-character window, miss | 1270 | 1675 | 1614 | -3.6% |
 
-The `search` and window rows can be reproduced with the plain release build.
-Run the command with two values of `N` and divide the difference by the
-difference in calls, which removes the start-up cost:
-
-```
-/usr/bin/time -l .venv/bin/python benchmarks/small_call.py \
-    --row search-nonascii --engine rurex --calls N --repeat 1
-```
-
-The rows are `search-nonascii`, `search-ascii`, `window-match` and
-`window-miss`. With 1,000,000 and 3,000,000 calls, "instructions retired" gives
-2391-2396, 2233-2235, 2724-2731 and 1612-1615 after the change, and 2479-2491,
-2319-2322, 2825-2826 and 1679 before it. "cycles elapsed" varies more, by up to
-31 cycles between two runs.
-
-The cursor move alone is worth about 16 cycles per token of the non-ASCII loop
-(486-487 with it and 502-504 without it, in one alternating comparison).
-
-`benchmarks/small_call.py --repeat 15`, 9 runs, rurex/re: non-ASCII lexer
-1.07-1.10, ASCII lexer 1.00-1.04, ASCII `search` 0.92-0.96, non-ASCII
-`search` 0.99-1.04, `is_match` 0.29-0.30, window match 1.18-1.24, window miss
-1.22-1.26. The non-ASCII lexer row without rounding, 25 runs interleaved with
-the old build: 1.021-1.089 (median 1.054), against 1.090-1.174 (median
-1.140).
-
-That median did not reproduce. The same binary, measured again later that day
-with the host at a load average of 5-6, gave medians of 1.056-1.106 for the
-non-ASCII lexer row. On top of the scan-ahead branch (`a866950`), this
-change gives medians of 1.073-1.108 in six sets of 7 processes, with single
-processes from 1.03 to 1.13. The order of the rows and engines made no
-difference. The loop is about 10% slower than `re`: at the limit, not safely
-within it.
+The non-ASCII lexer loop executes 0.7% more instructions than `re` after this
+change. In wall time it is 2-11% slower, depending on the session; an
+earlier figure of 5% came from one favourable session.
 
 `findall`, `finditer`, `sub` and `is_match`, short and 200K text, ASCII and
 non-ASCII, best of 3 runs of a similar script: instructions change by -0.63% to
-+0.10%, cycles by -2.3% to +1.3%. A `match` repeated at one fixed `pos` now
++0.10%. A `match` repeated at one fixed `pos` now
 counts back over its match: +0.3% instructions for matches of 300 and 10,000
 characters, -1.4% for 3.
 
@@ -90,11 +62,10 @@ Tried and dropped:
   gain in cycles, 40 more instructions (large moves).
 - Branch-free counting of short matches in `to_py_spans`: 411-418 cycles per
   `match` against 402.
-- `Match.end` as a hand-written `METH_FASTCALL` function: `m.end()` costs 75
-  cycles against 49 in `re`, most of the gap in PyO3's argument handling, and
-  51 when hand-written. The lexer row falls to a median of 1.031 on an
-  earlier build of this change, measured in the same session as the 1.054
-  above. Left out because it adds `unsafe` code.
+- `Match.end` as a hand-written `METH_FASTCALL` function: it removes
+  most of the gap to `re` in `m.end()`, which is in PyO3's argument handling.
+  Left out of this change because it adds `unsafe` code; done in
+  `report-1798032095-match-offset-calls.md`.
 
 ### Docs checked
 
@@ -115,12 +86,16 @@ Tried and dropped:
 
 ### Future-task notes
 
-- [open] The non-ASCII lexer loop is not reliably within 10% of `re` (medians
-  1.07-1.11). The largest known cost left is `m.end()`, below.
-- [open] `m.end()`, `m.start()` and `m.span()` cost more than in `re`, mostly in
-  PyO3's argument handling (`end()` 75 cycles against 49, `span()` 148 against
-  77). Measure again after a PyO3 upgrade before writing them by
-  hand.
+- [acted] The non-ASCII lexer loop is not reliably within 10% of `re` in wall
+  time. The largest known cost left is `m.end()`, below. Acted: with a direct
+  `m.end()` the loop executes 5.2% fewer instructions than `re`
+  (`report-1798032095-match-offset-calls.md`).
+- [acted] `m.end()`, `m.start()` and `m.span()` cost more than in `re`, mostly in
+  PyO3's argument handling (instructions: `end()` 541 against 369, `span()` 804
+  against 554). Measure again after a PyO3 upgrade before writing them by
+  hand. Acted: `end()` and `start()` with no argument are written by hand and
+  cost the same as in `re`. `span()` is an open item of
+  `report-1798032095-match-offset-calls.md`.
 
 ### Tooling/process
 

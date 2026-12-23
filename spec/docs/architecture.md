@@ -346,19 +346,42 @@ is the only expected failure at the boundary and always maps to
 
 ## Memory and safety
 
-`unsafe` is confined to the `str` haystack fast path (`src/utf8.rs`,
-`src/utf8/simd.rs`, and the UCS scan in `src/prefilter.rs`); to the
-cache handoff in `src/engine_cache.rs` (one `Box::from_raw` in
-`Handoff::drop`, the dereference of a held slot pointer, one
-`ManuallyDrop::take`); and to the `Py_buffer` export of a bytes-like
-object, `Export` in `src/regex.rs` (`PyObject_GetBuffer`,
-`PyBuffer_Release`, one `slice::from_raw_parts`) and the `bytes`
-allocation in `buffer_piece`. A pyclass must not need more than
-16-byte alignment, so over-aligned state (an `Engine`) sits behind a
-`Box`.
+Outside tests, `unsafe` is confined to:
+
+- `src/utf8.rs`, `src/utf8/simd.rs` and the UCS scan in
+  `src/prefilter.rs`: reading and transcoding `str` haystacks.
+- `src/engine_cache.rs`, the cache handoff: one `Box::from_raw` in
+  `Handoff::drop`, the dereference of a held slot pointer, one
+  `ManuallyDrop::take`.
+- `src/regex.rs`: the `Py_buffer` export of a bytes-like object, `Export`
+  (`PyObject_GetBuffer`, `PyBuffer_Release`, one `slice::from_raw_parts`),
+  and C API calls in `buffer_piece`, `decode_surrogatepass`,
+  `str_surrogatepass`, `WindowIdx::extract` and `unmatched_text`.
+- `src/match_.rs`: `PyUnicode_Substring` in `Match::group_value`, and the
+  method descriptors of `Match.start` and `Match.end` (`offset_call`,
+  below).
+
+A pyclass must not need more than 16-byte alignment, so over-aligned state
+(an `Engine`) sits behind a `Box`.
 Everything else relies on PyO3 and the regex crates handling their own
 internals. Wrapper types own their data; nothing borrowed from Python
 outlives a call except through PyO3's checked lifetimes.
+
+`offset_call` replaces PyO3's method descriptors of `Match.start` and
+`Match.end` when the module is imported. The replacements answer the call
+with no argument, which a lexer loop makes once per token, and pass every
+other call unchanged to the function PyO3 generated. The `#[pymethods]`
+definition thus stays the only place for arguments, errors, signature and
+docs. The raw functions rely on what the interpreter guarantees for a call
+through a method descriptor: an attached thread, and a receiver that is a
+`Match`. They must not panic or drop a Python reference, because PyO3
+does not know that the thread is attached; the only error they raise is
+the `MemoryError` of the result's allocation. The `Match` type is one
+object per process, also for a sub-interpreter that shares the GIL, so one
+set of statics is enough, and a repeated import leaves the type as it is.
+CPython refuses to load the module in an isolated sub-interpreter. The
+`abi3` build keeps PyO3's methods, because the limited API does not
+expose the descriptor's layout.
 
 The `str` fast path reads PEP 393 fields through raw pointers, so it
 depends on an object layout that differs between interpreters (GIL vs

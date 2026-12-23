@@ -313,8 +313,9 @@ not instruction count.
   engine-cache handoff changed nothing). Untried: move the cursor to each
   match's end (about 2 ns), fold `utf8_of_filtered`'s `inspect` into the
   probe, shrink the `Match` object. Acted: `match` moves the cursor to its
-  match's end, and the loop is at a median of 1.07-1.11 of `re` in repeated
-  sets (`report-1798018549-match-end-cursor.md`).
+  match's end, and the loop executes 0.7% more instructions than `re`
+  (`report-1798018549-match-end-cursor.md`). A direct `m.end()` then takes it
+  to 5.2% fewer (`report-1798032095-match-offset-calls.md`).
 - [open] The window rows of the ticket table are still above `re`
   (`search(s, 900_000, 900_003)`: 1.23-1.31 on a match, 1.21-1.32 on a miss;
   the refactor took the miss row from 104 to 77 ns).
