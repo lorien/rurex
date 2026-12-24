@@ -9,6 +9,8 @@ use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
+use pyo3::types::{PyAnyMethods, PyString, PyStringMethods};
+
 /// One parsed piece of a template.
 #[derive(Debug)]
 pub(crate) enum Piece {
@@ -130,9 +132,16 @@ fn valid_text_name(name: &str) -> bool {
     pyo3::Python::attach(|py| crate::flags::is_identifier(py, name))
 }
 
-/// CPython's `repr()` of a str template's group name.
-fn text_name_display(name: &str) -> String {
-    pyo3::Python::attach(|py| crate::flags::name_display(py, name, false))
+/// CPython's `repr()` of a str template's group name, decoded with
+/// surrogate-pass UTF-8 so a lone surrogate shows as `\ud800` like `re`.
+fn text_name_display(bytes: &[u8]) -> String {
+    pyo3::Python::attach(|py| {
+        let name = crate::regex::decode_surrogatepass(py, bytes)
+            .unwrap_or_else(|_| PyString::new(py, &String::from_utf8_lossy(bytes)));
+        name.repr()
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| format!("'{name}'"))
+    })
 }
 
 /// A bytes template's group name shown as escaped bytes, like `re`.
@@ -247,7 +256,7 @@ pub(crate) fn parse(
                         let shown = if bytes_mode {
                             bytes_name_display(content)
                         } else {
-                            text_name_display(&String::from_utf8_lossy(content))
+                            text_name_display(content)
                         };
                         return Err(TplError::error(
                             format!("bad character in group name {shown}"),
