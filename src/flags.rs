@@ -980,7 +980,7 @@ fn skip_opener_tail(b: &[u8], at: usize) -> usize {
 /// ASCII as is, `\t`/`\n`/`\r` named, everything else as `\xNN`
 /// (CPython decodes the bytes as latin-1 and reprs them). For a str
 /// pattern it is CPython's `repr` of the name.
-pub(crate) fn name_display(py: Python<'_>, name: &str, bytes_mode: bool) -> String {
+fn name_display(py: Python<'_>, name: &str, bytes_mode: bool) -> String {
     if !bytes_mode {
         return PyString::new(py, name)
             .repr()

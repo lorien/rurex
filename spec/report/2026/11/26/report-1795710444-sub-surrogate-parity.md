@@ -55,7 +55,9 @@
   surrogate ("invalid template"). It also rejects a group that holds one
   on a mapped haystack. Reuse `str_surrogatepass`, `decode_surrogatepass`
   and the surrogate-aware `template_error` from `regex.rs`.
-- [open] Template parity gaps found while testing:
+- [acted] Template parity gaps found while testing (fixed: `\g<N>`
+  position in report-1797137304, empty/trailing `\g<` in
+  report-1797136816, malformed names in report-1797402838):
   - `\g<\ud800>` and `\g<a-b>` raise `IndexError` "unknown group name".
     For the surrogate case the name is also garbled. `re` raises
     `re.error` "bad character in group name".
