@@ -644,6 +644,9 @@ pub(crate) mod offset_call {
     use std::ffi::CStr;
     use std::sync::OnceLock;
 
+    #[cfg(test)]
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use pyo3::ffi;
     use pyo3::prelude::*;
     use pyo3::types::PyType;
@@ -655,6 +658,10 @@ pub(crate) mod offset_call {
     /// The functions PyO3 generated, set before ours can be called.
     static PYO3_START: OnceLock<Function> = OnceLock::new();
     static PYO3_END: OnceLock<Function> = OnceLock::new();
+
+    /// Test-only failure point after the descriptor definition is read.
+    #[cfg(test)]
+    static FAIL_NEXT_REPLACE: AtomicBool = AtomicBool::new(false);
 
     unsafe extern "C" fn start(
         slf: *mut ffi::PyObject,
@@ -751,7 +758,12 @@ pub(crate) mod offset_call {
         assert_eq!(def.ml_flags, ffi::METH_FASTCALL | ffi::METH_KEYWORDS);
         // SAFETY: the flags say which member of the union is set.
         let generated = unsafe { def.ml_meth.PyCFunctionFastWithKeywords };
-        pyo3.get_or_init(|| generated);
+        #[cfg(test)]
+        if FAIL_NEXT_REPLACE.swap(false, Ordering::Relaxed) {
+            return Err(pyo3::exceptions::PyMemoryError::new_err(
+                "injected descriptor replacement failure",
+            ));
+        }
         // The descriptor points into the definition, so it is never freed.
         // The name and the doc, with its signature, are PyO3's statics.
         let def = Box::leak(Box::new(ffi::PyMethodDef {
@@ -770,7 +782,52 @@ pub(crate) mod offset_call {
                 ffi::PyDescr_NewMethod(match_type.as_type_ptr(), def),
             )?
         };
-        match_type.setattr(name, ours)
+        match_type.setattr(name, ours)?;
+        // Record the replacement only after the descriptor is installed:
+        // a failure above must leave a retry import able to install it.
+        // Import holds the type unexposed until this function finishes, so
+        // no call can enter the replacement before the lock is set. If a
+        // concurrent import won, the stored pointer is the same function.
+        let _ = pyo3.set(generated);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[pyclass]
+        struct TestType;
+
+        #[pymethods]
+        impl TestType {
+            #[pyo3(signature = (group = 0, /))]
+            fn start(&self, group: isize) -> isize {
+                group
+            }
+        }
+
+        #[test]
+        fn a_failed_replace_is_retried_on_the_next_import() {
+            Python::attach(|py| {
+                let ty = py.get_type::<TestType>();
+                let before = ty.getattr("start").expect("method");
+                let before_ptr = before.as_ptr();
+                let pyo3 = OnceLock::new();
+
+                FAIL_NEXT_REPLACE.store(true, Ordering::Relaxed);
+                assert!(replace(&ty, c"start", &pyo3, start).is_err());
+                assert!(pyo3.get().is_none(), "failed install was recorded");
+                let unchanged = ty.getattr("start").expect("method");
+                assert_eq!(unchanged.as_ptr(), before_ptr);
+
+                replace(&ty, c"start", &pyo3, start).expect("retry");
+                assert!(pyo3.get().is_some());
+                let replaced = ty.getattr("start").expect("method");
+                assert_ne!(replaced.as_ptr(), before_ptr);
+                assert_eq!(replaced.get_type_ptr(), &raw mut ffi::PyMethodDescr_Type);
+            });
+        }
     }
 }
 

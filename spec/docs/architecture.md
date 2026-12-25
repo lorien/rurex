@@ -385,7 +385,10 @@ object per process, also for a sub-interpreter that shares the GIL, so one
 set of statics is enough, and a repeated import leaves the type as it is.
 CPython refuses to load the module in an isolated sub-interpreter. The
 `abi3` build keeps PyO3's methods, because the limited API does not
-expose the descriptor's layout.
+expose the descriptor's layout. A replacement is recorded only after its
+`setattr` succeeds, so a retry after a failed import still installs the
+method that failed; a repeated successful import leaves the type as the
+caller left it.
 
 The `str` fast path reads PEP 393 fields through raw pointers, so it
 depends on an object layout that differs between interpreters (GIL vs
