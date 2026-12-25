@@ -18,16 +18,18 @@ measurement noise floor with the same protocol.
         --threads 1 --baseline var/baseline-so --candidate var/candidate-so
 
 `--op` (findall, split, sub, subn) and `--pattern` apply to the telegram
-bench only; see `telegram.py`.
+bench only; see `telegram.py`. `small_call` rows are single-threaded, so
+its default is one thread.
 
 Each workload module is one measurement shape: `telegram.py` and
 `frontend_html.py` are findall-shaped corpus runs, `synthetic.py` times
-single calls on synthetic documents. A point that reports a `check`
+single calls on synthetic documents, and `small_call.py` times the fixed
+cost of short searches and lexer loops. A point that reports a `check`
 field carries a checksum of its result; a point's two sides are compared
-whenever both report one, and any disagreement aborts the matrix,
-because otherwise a build that produces the wrong result — or skips the
-work — would read as a speedup. The corpus modules report no checksum,
-so they are never compared.
+whenever both report one, and any disagreement aborts the matrix, because
+otherwise a build that produces the wrong result — or skips the work —
+would read as a speedup. The corpus modules report no checksum, so they
+are never compared.
 
 Two floors, because they bound different things. `--aa` runs the same
 extension on both sides, which bounds the noise of one build. A real A/B
@@ -70,13 +72,14 @@ SCRIPTS = {
     "telegram": HERE / "telegram.py",
     "homepage": HERE / "frontend_html.py",
     "synthetic": HERE / "synthetic.py",
+    "small_call": HERE / "small_call.py",
 }
 
 # The `--forms` values each workload module takes when the flag is
 # omitted. The corpus modules select the storage form (`str`, `bytes`);
 # `synthetic.py` names one scenario per form, and
 # `tests/test_bench_harness.py` pins this list to that module's registry
-# so the two cannot drift.
+# so the two cannot drift. `small_call.py` names one per row.
 FORMS_DEFAULTS = {
     "telegram": "str,bytes",
     "homepage": "str,bytes",
@@ -85,6 +88,10 @@ FORMS_DEFAULTS = {
         "mapped-sub,cold-ucs4,window-search,rotating-32,bytes-like-match,"
         "split-str,finditer-words,finditer-markers,finditer-first,"
         "scanner-words,early-stop-finditer,early-stop-scanner"
+    ),
+    "small_call": (
+        "search-ascii,search-nonascii,is-match-nonascii,window-match,"
+        "window-miss,lexer-200k,lexer-ascii-200k"
     ),
 }
 
@@ -167,7 +174,12 @@ def parse_perf_count(text, event="instructions"):
         name = fields[2]
         if name != event and not name.endswith(f"/{event}/"):
             continue
-        total += int(fields[0].replace(" ", "").replace("\u2009", ""))
+        value = fields[0].strip().replace(" ", "").replace("\u2009", "")
+        # A hybrid CPU reports the unused core type's event as
+        # `<not counted>` when the process is pinned to the other type.
+        if not value or not value.lstrip("-").isdigit():
+            continue
+        total += int(value)
         found = True
     if not found:
         raise ValueError(f"no {event} count in perf output: {text!r}")
@@ -444,7 +456,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bench", choices=sorted(SCRIPTS), default="homepage")
     ap.add_argument("--python", default=str(HERE.parent / ".venv/bin/python"))
-    ap.add_argument("--threads", default="1,4")
+    ap.add_argument("--threads", default=None)
     ap.add_argument("--forms", default="",
                     help="comma-separated forms; defaults per bench")
     ap.add_argument("--samples", type=int, default=6)
@@ -479,6 +491,8 @@ def main():
     ap.add_argument("--json", default="")
     ap.add_argument("--seed", type=int, default=1234)
     args = ap.parse_args()
+    if args.threads is None:
+        args.threads = "1" if args.bench == "small_call" else "1,4"
 
     if args.aa:
         args.candidate = args.baseline

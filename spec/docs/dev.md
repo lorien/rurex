@@ -278,8 +278,19 @@ absolute numbers do not:
     make build-release && .venv/bin/python benchmarks/small_call.py
 
 With `--row ROW --engine rurex --calls N --repeat 1` it runs one row, which
-is what `/usr/bin/time -l` needs to compare two builds by instructions
-retired. It refuses the `counters` build, as the other runners do.
+is what macOS `/usr/bin/time -l` needs to compare two builds by
+instructions retired. It refuses the `counters` build, as the other
+runners do. The same rows are a paired A/B bench, with result checksums
+and `--instructions` instruction ratios, for comparing two extensions or
+running the rows across a Python-version matrix:
+
+    python benchmarks/ab.py --bench small_call --threads 1 \
+        --baseline var/baseline-so --candidate var/candidate-so \
+        --samples 6 --instructions
+
+`small_call` is single-threaded, so its default `--threads` is `1`; the
+other benches default to `1,4`. On Linux, use `perf stat -e instructions`
+or `ab.py --instructions` in place of `/usr/bin/time -l`.
 
 Two floors bound different things, and a row below the second is not a
 result. `--aa` repeats one extension, so it bounds the sampling noise of a
@@ -298,12 +309,14 @@ several percent.
 
 `--instructions` adds the layout-insensitive check: each child runs under
 `perf stat -e instructions`, with a fixed iteration count
-(`--iterations`) and the CPU warm-up off, so the total measures the work
-rather than the calibration or the frequency ramp, and the row prints the
-instruction ratio beside the wall ratio. Instructions do not move with
-layout, so they are what separates "does less work" from "lands in a
-better place". It needs `perf` (Linux); the ratio is per call for a module
-that reports its call count, and per pass for the corpus runs.
+(`--iterations` for `synthetic.py`; `small_call.py` uses its own
+`--repeat` and `--calls` defaults) and the CPU warm-up off, so the total
+measures the work rather than the calibration or the frequency ramp, and
+the row prints the instruction ratio beside the wall ratio. Instructions
+do not move with layout, so they are what separates "does less work"
+from "lands in a better place". It needs `perf` (Linux); the ratio is
+per call for a module that reports its call count, and per pass for the
+corpus runs.
 
 A new SIMD helper is confirmed the same way: build it and a build without
 it, and compare instruction counts on the benchmark host. A missing

@@ -12,20 +12,32 @@ per run, on non-ASCII and on ASCII text. The figure is the best of
 `--repeat` rounds, in nanoseconds per call (the lexer rows in milliseconds
 per loop). Local development-machine numbers, not benchmark-host numbers.
 
+The same rows are a paired A/B bench for `benchmarks/ab.py`, which loads
+the baseline and candidate extensions in fresh processes, compares the
+result checksums and reports the instruction ratio under `--instructions`:
+
+    python benchmarks/ab.py --bench small_call --threads 1 \
+        --baseline var/baseline-so --candidate var/candidate-so \
+        --samples 6 --instructions
+
 The wall time of two builds of the same source moves 3-8% with code
-layout (AGENTS.md, "Measuring single-thread cost"); to compare builds, run
-one row under `/usr/bin/time -l` with `--row` and `--repeat 1`, which
-prints the instructions retired for a fixed number of calls:
+layout (AGENTS.md, "Measuring single-thread cost"); to compare builds on
+macOS, run one row under `/usr/bin/time -l` with `--row` and
+`--repeat 1`, which prints the instructions retired for a fixed number of
+calls:
 
     /usr/bin/time -l .venv/bin/python benchmarks/small_call.py \
         --row search-nonascii --engine rurex --calls 2000000 --repeat 1
 
-The bench holds the core lock like the other runners, with no cores
-named, because it does not pin.
+On Linux use `perf stat -e instructions` around the same command (or
+`ab.py --bench small_call --instructions`). The bench holds the core lock
+like the other runners, with no cores named, because it does not pin.
 """
 
 import argparse
 import itertools
+import json
+import pathlib
 import re
 import sys
 import time
@@ -43,6 +55,8 @@ LEXER_UNITS = {
     "lexer-200k": "h\u00e9llo w\u00f6rld, 42 + \u00fcn\u00efcode; ",
     "lexer-ascii-200k": "hello world, 42 + uncode; ",
 }
+DEFAULT_CALLS = 200_000
+DEFAULT_REPEAT = 7
 
 
 def lexer_text(row):
@@ -109,6 +123,7 @@ ROWS = {
     "window-match": row_window(r"\w+"),
     "window-miss": row_window(r"\d"),
 }
+FORM_NAMES = (*ROWS, *LEXER_UNITS)
 
 
 def best_ns(function, arguments, calls, repeat):
@@ -127,17 +142,69 @@ def best_ns(function, arguments, calls, repeat):
     return best
 
 
-def best_lexer_ms(module, row, repeat):
-    """Milliseconds per loop over a new string, best of `repeat`."""
+def _best_lexer(module, row, repeat):
+    """Milliseconds per loop and its token count, best of `repeat`."""
     match = module.compile(r"\w+|.").match
     best = float("inf")
+    tokens = 0
     for _ in range(repeat):
         text = lexer_text(row)
         measurement.forget_last_cold_read()
         start = time.perf_counter()
-        lex(match, text)
+        tokens = lex(match, text)
         best = min(best, time.perf_counter() - start)
-    return best * 1e3
+    return best * 1e3, tokens
+
+
+def best_lexer_ms(module, row, repeat):
+    """Milliseconds per loop over a new string, best of `repeat`."""
+    return _best_lexer(module, row, repeat)[0]
+
+
+def result_check(value):
+    """A stable checksum of one row's result, for `ab.py` to compare."""
+    if value is None:
+        return {"kind": "miss"}
+    if isinstance(value, bool):
+        return {"kind": "bool", "value": value}
+    if isinstance(value, int):
+        return {"kind": "count", "n": value}
+    return {"kind": "match", "span": list(value.span())}
+
+
+def point_payload(row, calls=DEFAULT_CALLS, repeat=DEFAULT_REPEAT):
+    """One `--point` row in the JSON shape `benchmarks/ab.py` reads."""
+    if row in LEXER_UNITS:
+        wall_ms, tokens = _best_lexer(rurex, row, repeat)
+        return {
+            "engine": "rurex",
+            "threads": 1,
+            "form": row,
+            "wall_s": wall_ms / 1e3,
+            "unit": "s/loop",
+            "check": {"kind": "count", "n": tokens},
+            "measurement": {
+                "calls": repeat,
+                "iterations": repeat,
+                "rounds": repeat,
+            },
+        }
+    function, arguments = ROWS[row].make(rurex)
+    check = result_check(function(*arguments))
+    wall_ns = best_ns(function, arguments, calls, repeat)
+    return {
+        "engine": "rurex",
+        "threads": 1,
+        "form": row,
+        "wall_s": wall_ns / 1e9,
+        "unit": "s/call",
+        "check": check,
+        "measurement": {
+            "calls": calls * repeat,
+            "iterations": repeat,
+            "calls_per_round": calls,
+        },
+    }
 
 
 def report(repeat, calls):
@@ -152,11 +219,30 @@ def report(repeat, calls):
         print(f"{row:20} {cells[0]:7.1f}ms {cells[1]:7.1f}ms {cells[1] / cells[0]:9.2f}")
 
 
+def _child_main():
+    """`--point ENGINE NTHREADS ROW OUT.json`: one row for `ab.py`."""
+    if hasattr(rurex, "_counters"):
+        sys.exit("needs the plain build: make build-release")
+    i = sys.argv.index("--point")
+    engine, nthreads, row, out = sys.argv[i + 1 : i + 5]
+    if engine != "rurex":
+        raise SystemExit(f"small_call --point supports engine rurex, not {engine!r}")
+    if int(nthreads) != 1:
+        raise SystemExit("small_call rows are single-threaded; use --threads 1")
+    if row not in FORM_NAMES:
+        raise SystemExit(f"unknown row {row!r}; rows: {', '.join(FORM_NAMES)}")
+    pathlib.Path(out).write_text(json.dumps(point_payload(row)))
+
+
 def main():
+    if "--point" in sys.argv:
+        with corelock.CoreLock(command=sys.argv):
+            _child_main()
+        return
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--repeat", type=int, default=7)
-    parser.add_argument("--calls", type=int, default=200_000)
-    parser.add_argument("--row", choices=[*ROWS, *LEXER_UNITS])
+    parser.add_argument("--repeat", type=int, default=DEFAULT_REPEAT)
+    parser.add_argument("--calls", type=int, default=DEFAULT_CALLS)
+    parser.add_argument("--row", choices=[*FORM_NAMES])
     parser.add_argument("--engine", choices=["re", "rurex"], default="rurex")
     args = parser.parse_args()
     if hasattr(rurex, "_counters"):

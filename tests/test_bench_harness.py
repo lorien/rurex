@@ -229,6 +229,80 @@ def test_the_driver_default_forms_name_every_synthetic_form():
     assert ab.FORMS_DEFAULTS["synthetic"] == ",".join(synthetic.FORMS)
 
 
+SMALL_CALL_ROWS = (
+    "search-ascii",
+    "search-nonascii",
+    "is-match-nonascii",
+    "window-match",
+    "window-miss",
+    "lexer-200k",
+    "lexer-ascii-200k",
+)
+
+
+def test_small_call_is_registered_as_one_row_per_scenario():
+    import ab
+    import small_call
+
+    assert ab.SCRIPTS["small_call"].name == "small_call.py"
+    assert small_call.FORM_NAMES == SMALL_CALL_ROWS
+    assert ab.FORMS_DEFAULTS["small_call"] == ",".join(SMALL_CALL_ROWS)
+
+
+def test_small_call_checksums_distinguish_result_kinds():
+    import small_call
+
+    match = rurex.compile(r"\w+").search("abc")
+    assert small_call.result_check(match) == {
+        "kind": "match", "span": [0, 3]
+    }
+    assert small_call.result_check(None) == {"kind": "miss"}
+    assert small_call.result_check(True) == {"kind": "bool", "value": True}
+    assert small_call.result_check(False) == {"kind": "bool", "value": False}
+    assert small_call.result_check(7) == {"kind": "count", "n": 7}
+
+
+def test_small_call_point_payload_matches_the_driver_contract(monkeypatch):
+    import small_call
+
+    monkeypatch.setattr(small_call, "best_ns", lambda *args: 123.0)
+    payload = small_call.point_payload("search-ascii", calls=10, repeat=3)
+    assert payload["wall_s"] == pytest.approx(123e-9)
+    assert payload["check"] == {"kind": "match", "span": [0, 5]}
+    assert payload["measurement"]["calls"] == 30
+    assert payload["measurement"]["iterations"] == 3
+
+    monkeypatch.setattr(
+        small_call, "_best_lexer", lambda *args: (12.5, 1234)
+    )
+    payload = small_call.point_payload(
+        "lexer-ascii-200k", calls=10, repeat=4
+    )
+    assert payload["wall_s"] == pytest.approx(0.0125)
+    assert payload["check"] == {"kind": "count", "n": 1234}
+    assert payload["measurement"]["calls"] == 4
+
+
+def test_small_call_bench_defaults_to_one_thread(monkeypatch, tmp_path):
+    import ab
+
+    seen = []
+
+    def fake_run_point(*args, **kwargs):
+        seen.append(args[2])
+        return {"wall_s": 1.0, "check": None, "instructions": 1}
+
+    monkeypatch.setattr(ab, "run_point", fake_run_point)
+    monkeypatch.setattr(ab, "perf_required", lambda: None)
+    out = tmp_path / "small.json"
+    monkeypatch.setattr(sys, "argv", [
+        "ab.py", "--bench", "small_call", "--forms", "search-ascii",
+        "--samples", "1", "--warmup", "0", "--aa", "--json", str(out),
+    ])
+    ab.main()
+    assert seen == [1, 1]
+
+
 @pytest.mark.parametrize("name", SYNTHETIC_FORMS)
 def test_a_form_document_is_the_shape_it_declares(name):
     import synthetic
@@ -457,6 +531,13 @@ def test_a_perf_count_is_read_from_the_csv_row_of_its_event():
         "253001491,,cpu_core/instructions/,9604691,76.00,,\n"
     )
     assert ab.parse_perf_count(hybrid) == 49678187 + 253001491
+    # A process pinned to a performance core reports the efficiency
+    # core's event as `<not counted>`, which is not an instruction count.
+    pinned = (
+        "<not counted>,,cpu_atom/instructions/,0,0.00,,\n"
+        "186619824,,cpu_core/instructions/,27203819,100.00,,\n"
+    )
+    assert ab.parse_perf_count(pinned) == 186619824
     with pytest.raises(ValueError, match="no instructions count"):
         ab.parse_perf_count("0.14,,seconds time elapsed,,\n")
 
