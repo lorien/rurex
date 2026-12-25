@@ -520,34 +520,150 @@ def test_an_incomplete_escape_after_a_class_with_members(pattern):
     assert error_of(rurex, pattern, X) == error_of(stdre, pattern, X)
 
 
-# A range error inside the class: the engine's verdict is `re`'s, and the
-# error is positioned at the class.
-BAD_RANGES = ["[z- a]", "[a- z]", "[a- ]", "[\\s- a]", "[a -\\s]", "[ -\\s]"]
-BAD_RANGES += ["[\\s -\\s]"]
+# A reversed range is `re`'s error: its message and its position.
+BAD_RANGES = [
+    # spaces as endpoints
+    "[z- a]",
+    "[a- z]",
+    "[a- ]",
+    "[\\s- a]",
+    "[a -\\s]",
+    "[ -\\s]",
+    "[\\s -\\s]",
+    # plain and negated, with members around the range
+    "[z-a]",
+    "[^z-a]",
+    "[^z-a]x",
+    "[\\s-a]",
+    "[a-\\w]",
+    "[xz-a]",
+    "[ z-a ]",
+    "[a-cz-a]",
+    "[]z-a]",
+    "[^]z-a]",
+    "[-z-a]",
+    "[z-a-]",
+    # the first range `re` rejects, where the engine stops at another one
+    "[]-Az-a]",
+    "[a--z-a]",
+    "[\\<-zz-a]",
+    "[\\b-zz-a]",
+    "[z-ay-b]",
+    # a surrogate endpoint, which `re` accepts as a character
+    "[\\<-z\\ud800-a]",
+    "[\\b-z\\U0000DFFF-a]",
+    # escape and hex endpoints
+    "[z-\\.]",
+    "[z-\\n]",
+    "[z-\\b]",
+    "[a-\\b]",
+    "[z-\\<]",
+    "[a-\\]]",
+    "[\\x7a-a]",
+    "[b-\\x20]",
+    "[x\\x7a-\\x20q]",
+    "[\\u007a-\\u0061]",
+    "[\\U0001F600-a]",
+    # non-ASCII
+    "[\xe9-a]",
+    "[a\xe9-\\x20]",
+    "[\\s-\xe9]",
+    "[\U0001f600-\xe9]",
+    # an escaped `[` member
+    "[\\[z-a]",
+    "[x\\[-A]",
+    # after other pattern text
+    "abc[z-a]",
+    "(a)[b]\\[[xz-a]",
+    "\xe9\xe9[z-\\x20]",
+    "a\n\xe9[xz-a]",
+    "(?:[xz-a])",
+    "(?x:[z- a])",
+    "(?x:# [\n)[z-a]",
+    # a backslash that ends the pattern right after the range
+    "[z-a\\",
+    "[xz-\\x41\\",
+    "[\\d-a\\",
+    "a # [ ]\n[xz-a]",
+]
 
 
+# `re` warns about `--`, which it may read as a set operator one day.
+@pytest.mark.filterwarnings("ignore:Possible set:FutureWarning")
 @pytest.mark.parametrize("pattern", BAD_RANGES)
-@pytest.mark.parametrize("flags", [X, X | A])
-def test_a_bad_range_with_a_space_is_an_error_in_the_class(pattern, flags):
-    with pytest.raises(stdre.error):
-        stdre.compile(pattern, flags)
+@pytest.mark.parametrize("flags", [0, A, X, X | A])
+def test_a_bad_range_has_the_message_and_position_of_re(pattern, flags):
+    assert error_of(rurex, pattern, flags) == error_of(stdre, pattern, flags)
+
+
+# `re` reads a bytes pattern byte by byte, so a non-ASCII endpoint is one of
+# the bytes of its UTF-8 form.
+BYTES_BAD_RANGES = [
+    b"[z-a]",
+    b"[^xz-a]",
+    b"[z- a]",
+    b"[z-a\\",
+    b"[\xc3\xa9-a\\",
+    b"[b-\\x20]",
+    b"[\\xff-a]",
+    b"ab\n[xz-a]",
+    b"\xc3\xa9[z-a]",
+    b"[\xc3\xa9z-a]",
+    b"[z-a\xc3\xa9]",
+    b"[\xc3\xa9-a]",
+    b"[a\xc3\xa9-\\x20]",
+    b"[\\s-\xc3\xa9]",
+    b"[\xc3\xa9-\\s]",
+    # U+00A0, which the engine skips under `VERBOSE`
+    b"[z\xc2\xa0-a]",
+    # the last byte of an upper endpoint starts the next range
+    b"[z-\xc3\xa9-ab-a]",
+    b"[]-\xc3\xa9-.b-a]",
+]
+
+
+@pytest.mark.parametrize("pattern", BYTES_BAD_RANGES)
+@pytest.mark.parametrize("flags", [0, X])
+def test_a_bad_range_in_bytes_has_the_message_and_position_of_re(pattern, flags):
+    assert error_of(rurex, pattern, flags) == error_of(stdre, pattern, flags)
+
+
+@pytest.mark.parametrize("pattern", ["[xz-a]", "ab[^ -\\s]", b"[b-\\x20]"])
+def test_a_bad_range_in_a_set_is_positioned_in_its_pattern(pattern):
     with pytest.raises(rurex.error) as caught:
-        rurex.compile(pattern, flags)
+        rurex.compile_set([pattern[:0], pattern], X)
     err = caught.value
-    assert err.msg.startswith("bad character range")
-    assert err.pos == 1
-    assert "regex parse error" not in err.msg
+    assert (err.msg, err.pos, err.lineno, err.colno) == error_of(stdre, pattern, X)
     assert err.pattern == pattern
 
 
-@pytest.mark.parametrize("pattern", ["[z-a]", "[\\s-a]", "[^z-a]x"])
-@pytest.mark.parametrize("flags", [0, A, X, X | A])
-def test_an_ordinary_bad_range_keeps_its_message(pattern, flags):
-    # A class with no whitespace or `#` in it reads as it did.
-    got = error_of(rurex, pattern, flags)
-    assert got[0].startswith("bad character range")
-    if pattern != "[^z-a]x":  # rurex differs from `re` on a negated class
-        assert got == error_of(stdre, pattern, flags)
+# rurex rejects these, and `re` accepts them or rejects them for another
+# reason, so rurex does not call them a bad range.
+NOT_BAD_RANGES = [
+    "[\\b-z]",
+    "[\\<-z]",
+    "[\\A-z]",
+    "[z-\\A]",
+    "[\\pL-z]",
+    "[z-\\p{L}]",
+    "[z-\\x{41}]",
+    "[\\x{7a}-a]",
+    "[\\x{41}-\\s]",
+    "[\\p{L}z-a]",
+    "[\\<-z\\U00110000-a]",
+    "[\\b-z\\U00110000-a]",
+    "[[a]z-a]",
+    "[[:alpha:]z-a]",
+    b"[z-\\u0041]",
+    b"[\xc3\xaa-\xc3\xa9]",
+]
+
+
+@pytest.mark.parametrize("pattern", NOT_BAD_RANGES)
+def test_a_range_re_does_not_call_bad_keeps_the_engine_wording(pattern):
+    with pytest.raises(rurex.error) as caught:
+        rurex.compile(pattern)
+    assert not caught.value.msg.startswith("bad character range")
 
 
 # bytes patterns read the members as `re` does too. Every byte is probed.

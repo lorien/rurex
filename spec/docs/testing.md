@@ -42,9 +42,10 @@ feature, which the work-counting tests need (see "Work-counting tests").
   class members under `VERBOSE` with `re`: the reported rows, ranges, the
   characters the engine skips (ASCII and Unicode), scoped `(?x:` and
   `(?-x:` groups, `bytes` patterns, `compile_set`, errors elsewhere in the
-  pattern, and every class body of up to four atoms of a fixed alphabet
-  (for `VERBOSE` alone and with `ASCII` and `IGNORECASE`). The last
-  counts what it compared and fails below a floor. It excludes only
+  pattern, the message and position of a bad character range (with and
+  without `VERBOSE`), and every class body of up to four atoms of a fixed
+  alphabet (for `VERBOSE` alone and with `ASCII` and `IGNORECASE`). The
+  last counts what it compared and fails below a floor. It excludes only
   the bodies the engine reads differently from `re` for a reason other
   than verbose mode (`engine_differs` in the file: a body with `--`, a
   body that starts with `]-` or `^]-`, and the body `^` when a suffix

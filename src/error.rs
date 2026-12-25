@@ -4,6 +4,8 @@ use pyo3::create_exception;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyType};
 
+use crate::flags;
+
 // PatternError: raised for pattern compilation errors; subclasses
 // `Exception` exactly like `re.error`. The Rust type is always
 // `PatternError`; `pattern_error_type` renames the Python class to match
@@ -111,12 +113,13 @@ pub(crate) fn make_error(
 /// Rewrite a `regex-syntax` parse error to the message and byte offset
 /// CPython's `re` reports, for the kinds where they differ. Returns
 /// `None` to keep the engine's own wording. `pattern` is the (already
-/// inline-flag-adjusted) source, and `at` the offset in it where the
-/// engine's error starts.
+/// inline-flag-adjusted) source, `cfg` the flags it is read under, and `at`
+/// the offset in it where the engine's error starts.
 pub(crate) fn cppythonize_ast(
     kind: &regex_syntax::ast::ErrorKind,
     at: usize,
     pattern: &str,
+    cfg: &flags::Config,
     bytes_mode: bool,
 ) -> Option<(String, usize)> {
     use regex_syntax::ast::ErrorKind as K;
@@ -124,8 +127,7 @@ pub(crate) fn cppythonize_ast(
     match kind {
         K::ClassUnclosed => Some(("unterminated character set".to_string(), at)),
         K::ClassRangeInvalid | K::ClassRangeLiteral => {
-            let (msg, pos) = bad_character_range(pattern, at);
-            Some((msg, pos))
+            bad_character_range(pattern, cfg, bytes_mode, at)
         }
         K::RepetitionMissing => {
             // `{2,1}` with nothing before it: CPython checks the range
@@ -273,33 +275,35 @@ fn escape_start(pattern: &str, at: usize) -> usize {
     pattern[..at.min(pattern.len())].rfind('\\').unwrap_or(at)
 }
 
-/// `bad character range a-b`: CPython points at the first range item
-/// inside the class and quotes the range text up to the closing `]`.
-fn bad_character_range(pattern: &str, err_at: usize) -> (String, usize) {
-    let open = pattern[..err_at.min(pattern.len())].rfind('[');
-    let (start, close) = match open {
-        Some(i) => {
-            // The close ']' is the first unescaped one (a leading ']'
-            // is a literal, like in CPython).
-            let mut j = i + 1;
-            if j < pattern.len() && pattern.as_bytes()[j] == b'^' {
-                j += 1;
-            }
-            if j < pattern.len() && pattern.as_bytes()[j] == b']' {
-                j += 1;
-            }
-            while j < pattern.len() && pattern.as_bytes()[j] != b']' {
-                if pattern.as_bytes()[j] == b'\\' {
-                    j += 1;
-                }
-                j += 1;
-            }
-            (i + 1, j)
-        }
-        None => (err_at, pattern.len()),
+/// `bad character range a-b` for the class that holds byte `err_at`, where
+/// the engine stopped, worded and positioned as `re` does it for the first
+/// range it calls bad there. `a` and `b` are the first token of each
+/// endpoint (`\x` for `\x20`). The position is the end of the range less the
+/// length of `a-b` in characters, so after a long escape it points inside
+/// the range. `None` when `re` calls no range of that class bad
+/// (`flags::bad_range`).
+fn bad_character_range(
+    pattern: &str,
+    cfg: &flags::Config,
+    bytes_mode: bool,
+    err_at: usize,
+) -> Option<(String, usize)> {
+    let [lo, hi] = flags::bad_range(pattern, cfg, bytes_mode, err_at)?;
+    // `re` reads the token after a range before it checks the range, so a
+    // backslash that ends the pattern there is the error.
+    if dangling_follows(pattern, 0, hi.end) {
+        return Some(("bad escape (end of pattern)".to_string(), pattern.len() - 1));
+    }
+    // `re` counts bytes in a `bytes` pattern, and characters in a `str`.
+    let back = lo.len + 1 + hi.len;
+    let pos = if bytes_mode {
+        hi.end - back
+    } else {
+        let (pos, _) = pattern[..hi.end].char_indices().rev().nth(back - 1)?;
+        pos
     };
-    let text = &pattern[start..close];
-    (format!("bad character range {text}"), start)
+    let msg = format!("bad character range {}-{}", lo.token, hi.token);
+    Some((msg, pos))
 }
 
 /// The `(?P<...>` / `(?P=...` / `(?X` family, where CPython's messages

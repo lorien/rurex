@@ -658,7 +658,7 @@ pub(crate) fn validate_pattern(
         let (msg, offset) = match &err {
             regex_syntax::Error::Parse(e) => {
                 let at = original(e.span().start.offset);
-                match error::cppythonize_ast(e.kind(), at, text, bytes_mode) {
+                match error::cppythonize_ast(e.kind(), at, text, cfg, bytes_mode) {
                     Some((msg, at)) => (msg, Some(at)),
                     None => (e.kind().to_string(), Some(at)),
                 }

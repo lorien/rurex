@@ -411,9 +411,8 @@ the Rust extension and never leaks (the rure-python lesson).
 - Pattern text must be valid UTF-8, including for `bytes` patterns
   (raw non-UTF-8 bytes in the pattern are rejected; `\xNN` escapes
   produce raw-byte matching under the ASCII default).
-- A class that starts with `]` and has a `-` right after it (`[]-a]`,
-  `[^]-a]`) is a range from `]` in `re` and the three members `]`, `-` and
-  `a` in the engine, with or without `VERBOSE`.
+- `[]-a]` and `[^]-a]` hold a range from `]` to `a` in `re` and the three
+  members `]`, `-` and `a` in the engine, with or without `VERBOSE`.
 - Under `VERBOSE` (the flag, or `(?x)` and `(?x:` in the pattern), a
   character class reads whitespace and `#` as members, as `re` does:
   `[a ]` matches a space, `[a#]` a `#`, `[ -#]` is the range from space to

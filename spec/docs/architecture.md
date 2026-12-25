@@ -93,6 +93,11 @@ class such as `[#]` would take the blame for an error after it, an
 unclosed group for one.
 It maps the error's offset back through `flags::original_offset`, and
 builds the message from the text as written.
+The engine can stop at a range that is not the first one `re` rejects in
+a class. `flags::bad_range` uses the engine's offset only to find the
+class, reads it again as `re` does, through the same walk as the member
+spelling (`flags::classes`), and gives the ends of its first bad range.
+`re` words and positions the error from them.
 `RegexSet` applies the same rewrite, builds the set first and runs the
 validator only on the first pattern that fails to compile alone.
 Parsing every accepted pattern twice is what made rurex 1.4–2.5× the

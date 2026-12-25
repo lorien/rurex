@@ -5,6 +5,8 @@
 //! Bits the engine cannot honor are
 //! rejected loudly, mirroring CPython's `re._parser.fix_flags` messages.
 
+use std::borrow::Cow;
+
 use pyo3::prelude::*;
 use pyo3::types::PyString;
 
@@ -329,8 +331,37 @@ pub fn spell_verbose_members(
     bytes_mode: bool,
 ) -> Option<(String, Shifts)> {
     let b = text.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(b.len() + 16);
+    let mut out: Vec<u8> = Vec::new();
     let mut shifts = Shifts::new();
+    // Where the part of `text` not yet in `out` starts.
+    let mut copied = 0usize;
+    for (span, class, verbose) in classes(text, cfg) {
+        if verbose && !class.engine_differs {
+            out.extend_from_slice(&b[copied..span.start]);
+            copied = span.end;
+            spell_members(text, span, bytes_mode, &mut out, &mut shifts);
+        }
+    }
+    // Only ASCII bytes were inserted, and the copied slices keep their
+    // order, so the output is valid UTF-8.
+    (!shifts.0.is_empty()).then(|| {
+        out.extend_from_slice(&b[copied..]);
+        (
+            String::from_utf8(out).expect("ASCII edits keep UTF-8"),
+            shifts,
+        )
+    })
+}
+
+/// The classes of `text` outside comments, in order: the span the engine
+/// reads for each, its scan as `re` reads it, and whether `VERBOSE` is on
+/// there. The span of a class that the engine reads differently from `re`
+/// is the engine's (`engine_class_end`).
+fn classes<'a>(
+    text: &'a str,
+    cfg: &Config,
+) -> impl Iterator<Item = (std::ops::Range<usize>, Class, bool)> + 'a {
+    let b = text.as_bytes();
     let mut cur = Mode {
         unicode: cfg.unicode,
         verbose: cfg.ignore_whitespace,
@@ -338,61 +369,129 @@ pub fn spell_verbose_members(
     };
     let mut stack: Vec<Mode> = Vec::new();
     let mut i = 0usize;
-    while i < b.len() {
-        match b[i] {
-            b'\\' => {
-                let end = (i + 2).min(b.len());
-                out.extend_from_slice(&b[i..end]);
-                i = end;
-            }
-            b'#' if cur.verbose => {
-                let end = b[i..]
-                    .iter()
-                    .position(|&c| c == b'\n')
-                    .map_or(b.len(), |n| i + n);
-                out.extend_from_slice(&b[i..end]);
-                i = end;
-            }
-            b'[' => {
-                let class = parse_class(text, i, false);
-                let end = if class.engine_differs {
-                    engine_class_end(text, i, cur.verbose)
-                } else {
-                    class.end
-                };
-                if cur.verbose && !class.engine_differs {
-                    spell_members(text, i..end, bytes_mode, &mut out, &mut shifts);
-                } else {
-                    out.extend_from_slice(&b[i..end]);
+    std::iter::from_fn(move || {
+        while i < b.len() {
+            match b[i] {
+                b'\\' => i += 2,
+                b'#' if cur.verbose => {
+                    i = b[i..]
+                        .iter()
+                        .position(|&c| c == b'\n')
+                        .map_or(b.len(), |n| i + n);
                 }
-                i = end;
-            }
-            b'(' => {
-                let j = open_group(b, i, &mut cur, &mut stack);
-                out.extend_from_slice(&b[i..j]);
-                i = j;
-            }
-            b')' => {
-                if let Some(outer) = stack.pop() {
-                    cur = outer;
+                b'[' => {
+                    let start = i;
+                    let class = parse_class(text, start, false);
+                    i = if class.engine_differs {
+                        engine_class_end(text, start, cur.verbose)
+                    } else {
+                        class.end
+                    };
+                    return Some((start..i, class, cur.verbose));
                 }
-                out.push(b')');
-                i += 1;
-            }
-            c => {
-                out.push(c);
-                i += 1;
+                b'(' => i = open_group(b, i, &mut cur, &mut stack),
+                b')' => {
+                    if let Some(outer) = stack.pop() {
+                        cur = outer;
+                    }
+                    i += 1;
+                }
+                _ => i += 1,
             }
         }
-    }
-    // Only ASCII bytes were inserted, and the copied slices keep their
-    // order, so the output is valid UTF-8.
-    (!shifts.0.is_empty()).then(|| {
-        (
-            String::from_utf8(out).expect("ASCII edits keep UTF-8"),
-            shifts,
-        )
+        None
     })
+}
+
+/// An endpoint of a range as `re` reads it.
+pub(crate) struct RangeEnd {
+    /// The token `re` quotes: a character, or a backslash and the
+    /// character it escapes. A non-ASCII byte of a `bytes` pattern is
+    /// quoted as `\xhh`.
+    pub token: String,
+    /// The length of the token before that quoting, in characters.
+    pub len: usize,
+    /// The offset after the whole endpoint, hex digits included. `bad_range`
+    /// gives it in the pattern.
+    pub end: usize,
+    /// The code point, or `None` for `\d` and the other class escapes.
+    value: Option<u32>,
+}
+
+/// Read the endpoint at `span` of a range. `None` for an escape that `re`
+/// rejects. For a `bytes` pattern `text` holds one character per byte.
+fn range_end(text: &str, span: (usize, usize), bytes_mode: bool) -> Option<RangeEnd> {
+    let item = &text[span.0..span.1];
+    let value = if item == "\\b" {
+        Some(0x08)
+    } else if bytes_mode && (item.starts_with("\\u") || item.starts_with("\\U")) {
+        return None;
+    } else {
+        match atom(text, span)? {
+            // `re` rejects an escape past the last code point, and takes a
+            // surrogate.
+            Atom::Value(value) if value > u32::from(char::MAX) => return None,
+            Atom::Value(value) => Some(value),
+            Atom::Class(_) => None,
+        }
+    };
+    let token: String = item
+        .chars()
+        .take(if item.starts_with('\\') { 2 } else { 1 })
+        .collect();
+    let len = token.chars().count();
+    let token = match value {
+        Some(byte) if bytes_mode && !token.is_ascii() => format!("\\x{byte:02x}"),
+        _ => token,
+    };
+    Some(RangeEnd {
+        token,
+        len,
+        end: span.1,
+        value,
+    })
+}
+
+/// The first range that `re` calls bad in the class that holds `at`, the
+/// offset of the engine's error: an endpoint is a class escape, or the two
+/// are in reverse order. The engine can stop at a later range, or at one
+/// that `re` accepts. `None` when `re`'s reading of the class has no bad
+/// range, or has an escape that `re` rejects first.
+pub(crate) fn bad_range(
+    text: &str,
+    cfg: &Config,
+    bytes_mode: bool,
+    at: usize,
+) -> Option<[RangeEnd; 2]> {
+    let (span, ..) = classes(text, cfg).find(|(span, ..)| span.contains(&at))?;
+    // `re` reads a `bytes` pattern byte by byte, so its class is scanned
+    // with one character for each byte.
+    let rest: Cow<str> = if bytes_mode {
+        let bytes = &text.as_bytes()[span.start..];
+        Cow::Owned(bytes.iter().map(|&b| char::from(b)).collect())
+    } else {
+        Cow::Borrowed(&text[span.start..])
+    };
+    for item in &parse_class(&rest, 0, false).items {
+        // `re` reads the items in order, so an escape it rejects ends the
+        // search. That also covers `\x{41}`, which `parse_class` splits.
+        let lo = range_end(&rest, item.lo, bytes_mode)?;
+        let Some(hi_span) = item.hi else {
+            continue;
+        };
+        let mut hi = range_end(&rest, hi_span, bytes_mode)?;
+        let in_order = matches!((lo.value, hi.value), (Some(a), Some(b)) if a <= b);
+        if !in_order {
+            let len = if bytes_mode {
+                rest[..hi.end].chars().count()
+            } else {
+                hi.end
+            };
+            hi.end = span.start + len;
+            return Some([lo, hi]);
+        }
+    }
+    None
 }
 
 /// Append the class `text[class]` to `out`, each of its whitespace and `#`

@@ -155,9 +155,15 @@
   error tests of the new file avoid it by not starting with one. A
   position inside a class after `inline_adjust` stripped a leading comment
   is shifted the same way.
-- [open] The message of a bad range inside a verbose class quotes the class
-  up to its `]` (`bad character range z- a` for `[z- a]`, where `re` says
-  `z- `), as it did before; only the position and the verdict are `re`'s.
+- [acted] The message of a bad range inside a verbose class quoted the
+  class up to its `]` (`bad character range z- a` for `[z- a]`, where `re`
+  says `z- `). The position was not `re`'s either: it pointed at the class
+  (`[a -\s]` gave 1, `re` gives 2).
+  Resolved: rurex words and positions a bad range as `re` does, within
+  limits. A leading flag group, leading verbose text or a `(?a:` still
+  shifts the position (the item above). A class that rurex reads
+  differently from `re`, or an escape that rurex rejects, can still give
+  another error (`report-1798208400-bad-range-parity.md`).
 
 ### Tooling/process
 
