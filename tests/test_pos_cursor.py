@@ -17,7 +17,7 @@ import weakref
 import pytest
 
 import rurex
-from support import warm_utf8_cache
+from support import same_match, warm_utf8_cache
 
 # The cursor's threshold in units, and a size well above it.
 THRESHOLD = 1 << 14
@@ -28,6 +28,8 @@ UNITS = {
     "ucs2": "日",
     "ucs4": "\U0001f600",
 }
+# One word character of each storage width (an emoji is not one).
+LETTERS = {"ucs1": "é", "ucs2": "日", "ucs4": "\U00020000"}
 
 
 class Text(str):
@@ -83,6 +85,63 @@ def test_positions_around_the_cursor_equal_re(unit):
             assert (a is None) == (b is None), (pos, endpos)
             if b:
                 assert a.span() == b.span(), (pos, endpos)
+
+
+@pytest.mark.parametrize("unit", list(LETTERS.values()), ids=list(LETTERS))
+def test_match_calls_around_the_end_of_a_long_match_equal_re(unit):
+    # `match` leaves the cursor at the end of its match, so the next call
+    # counts from there: on to a later `pos`, or back into the match and
+    # before it. The other calls here match nothing, match empty text or end
+    # at an `endpos` inside the word.
+    word = (unit + "ab") * 2_000
+    text = warm_utf8_cache((word + " ") * 6)
+    source = r"(?:(\w)\w*)?"
+    ours, theirs = rurex.compile(source), stdre.compile(source)
+    miss = rurex.compile("!")
+    start = 2 * (len(word) + 1)
+    end = start + len(word)
+    around = [end, end + 1, end - 1, end - 5, start + 1, start, start - 2, 1, len(text) - 2, len(text)]
+    for pos in around:
+        for endpos in (len(text), end - 7, end + 9):
+            if endpos < pos:
+                continue  # finds nothing here; `re` differs (test_match_endpos.py)
+            assert ours.match(text, start).span() == (start, end)
+            a, b = ours.match(text, pos, endpos), theirs.match(text, pos, endpos)
+            same_match(a, b, (pos, endpos))
+            assert (a and (a.pos, a.endpos)) == (b and (b.pos, b.endpos)), (pos, endpos)
+            # The other methods read the position a `match` left, also after a miss.
+            same_match(ours.search(text, pos, endpos), theirs.search(text, pos, endpos), (pos, endpos))
+            assert miss.match(text, end - 3) is None
+            same_match(ours.search(text, pos, endpos), theirs.search(text, pos, endpos), (pos, endpos))
+            window = (text, pos, endpos)
+            assert ours.match(text, start).end() == end
+            same_match(ours.fullmatch(*window), theirs.fullmatch(*window), (pos, endpos))
+            assert ours.match(text, start).end() == end
+            assert ours.findall(*window) == theirs.findall(*window), (pos, endpos)
+            expected = [m.regs for m in theirs.finditer(*window)]
+            assert ours.match(text, start).end() == end
+            assert [m.regs for m in ours.finditer(*window)] == expected, (pos, endpos)
+            assert ours.match(text, start).end() == end
+            assert ours.count(*window) == len(expected), (pos, endpos)
+
+
+@pytest.mark.parametrize("same_string", [True, False], ids=["same-string", "other-string"])
+@pytest.mark.parametrize("unit", list(LETTERS.values()), ids=list(LETTERS))
+def test_a_match_at_zero_leaves_an_older_cursor_that_the_next_call_reads(unit, same_string):
+    # `match(s, 0)` does not move the cursor, so the call at its end finds
+    # the position an earlier call left, in this string or in another one.
+    text = warm_utf8_cache(((unit + "ab") * 2_000 + " ") * 6)
+    older = text if same_string else other_big_text()
+    ours, theirs = rurex.compile(r"\w+|."), stdre.compile(r"\w+|.")
+    for pos in (1, 6_005, len(text) - 7):
+        same_match(ours.match(older, pos), theirs.match(older, pos), pos)
+        first = ours.match(text, 0)
+        same_match(first, theirs.match(text, 0), pos)
+        assert first.end() == 6_000
+        for _ in range(3):
+            end = first.end()
+            first = ours.match(text, end)
+            same_match(first, theirs.match(text, end), (pos, end))
 
 
 def test_two_large_strings_in_turn_each_get_their_own_offsets():
@@ -189,6 +248,29 @@ def test_a_finalizer_that_calls_back_in_runs_after_the_cursor_is_replaced():
     assert pattern.search(other, BIG // 2 + 1).span() == expected
 
 
+def test_a_finalizer_that_calls_back_in_runs_after_match_moves_the_cursor():
+    # As above through `match`, which moves the cursor after the scan, to
+    # the end of its match.
+    pattern, reference = rurex.compile(r"\w+"), stdre.compile(r"\w+")
+    other, third = shifted_text("é", odd=True), other_big_text()
+    pos = BIG // 2 + 1
+    nested = []
+
+    class Noisy(Text):
+        def __del__(self):
+            nested.append(pattern.match(other, pos).span())
+
+    text = warm_utf8_cache(Noisy(shifted_text("é", odd=False)))
+    assert pattern.match(text, pos) is not None
+    del text
+    assert not nested  # still held
+    assert pattern.match(third, pos).span() == reference.match(third, pos).span()
+    expected = reference.match(other, pos).span()
+    assert nested == [expected]
+    for text in (third, other):
+        assert pattern.match(text, pos + 4).span() == reference.match(text, pos + 4).span()
+
+
 def test_threads_sharing_one_string_each_keep_their_own_cursor():
     text = big_text("日")
     pattern, reference = rurex.compile("b"), stdre.compile("b")
@@ -222,3 +304,16 @@ def test_a_shallow_call_after_a_deep_one_counts_from_the_text_start(counted, uni
     pattern.search(text, deep)
     counts = counted(lambda: pattern.match(text, shallow))
     assert counts["walked"] <= shallow, "guards: counted from the text start, not the cursor"
+
+
+@pytest.mark.parametrize("unit", list(LETTERS.values()), ids=list(LETTERS))
+def test_match_at_the_previous_end_does_not_count_the_previous_match_again(counted, unit):
+    # The lexer loop: `m.end()` is the next `pos`. The first match is 30,000
+    # characters long; the next call starts at its end, where the cursor
+    # stands, and matches one character.
+    pattern = rurex.compile(r"\w+|.")
+    text = warm_utf8_cache((unit + "ab") * 10_000 + " " + unit * 10)
+    end = pattern.match(text, 1).end()
+    assert end == 30_000
+    counts = counted(lambda: pattern.match(text, end))
+    assert counts["walked"] <= 2, "guards: the next `pos` is found at the cursor"

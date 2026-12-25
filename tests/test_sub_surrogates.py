@@ -206,6 +206,28 @@ def test_template_error_position_counts_surrogates_as_characters(repl):
     assert ours == ref
 
 
+def _template_error(call):
+    try:
+        return call()
+    except Exception as e:
+        return (getattr(e, "msg", str(e)), getattr(e, "pos", None))
+
+
+@pytest.mark.parametrize("repl", ["\\g<" + HI + ">", "\\g<a" + HI + ">"])
+def test_malformed_group_name_with_surrogate(repl):
+    # A lone surrogate in a malformed name is shown by its Python repr,
+    # not as U+FFFD, through sub, subn and Match.expand.
+    for attr in ("sub", "subn"):
+        ours = _template_error(lambda: getattr(rurex, attr)("(a)", repl, "a"))
+        ref = _template_error(lambda: getattr(stdre, attr)("(a)", repl, "a"))
+        assert ours == ref
+        assert "\\ud800" in ours[0] and ours[1] == 3
+    ours = _template_error(lambda: rurex.match("(a)", "a").expand(repl))
+    ref = _template_error(lambda: stdre.match("(a)", "a").expand(repl))
+    assert ours == ref
+    assert "\\ud800" in ours[0] and ours[1] == 3
+
+
 def _hay():
     return "a" + HI + LO + "b" + HI + LO
 

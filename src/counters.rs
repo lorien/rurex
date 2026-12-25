@@ -33,6 +33,9 @@ pub(crate) enum Counter {
     /// Stand-in-block scans of a UCS-4 haystack: zero for a
     /// haystack without a lone surrogate, one when one is present.
     Scanned,
+    /// Times a pull of a `finditer` iterator or a scanner found it in use
+    /// by another thread and waited for it.
+    Waited,
 }
 
 #[cfg(feature = "counters")]
@@ -45,7 +48,7 @@ mod on {
     use super::Counter;
 
     thread_local! {
-        static COUNTS: Cell<[u64; 8]> = const { Cell::new([0; 8]) };
+        static COUNTS: Cell<[u64; 9]> = const { Cell::new([0; 9]) };
     }
 
     #[inline]
@@ -71,6 +74,7 @@ mod on {
         out.set_item("caches", all[Counter::Caches as usize])?;
         out.set_item("detached", all[Counter::Detached as usize])?;
         out.set_item("scanned", all[Counter::Scanned as usize])?;
+        out.set_item("waited", all[Counter::Waited as usize])?;
         Ok(out)
     }
 }

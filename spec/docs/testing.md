@@ -61,14 +61,17 @@ differs between versions, and CI runs 3.10.
 ### Work-counting tests
 
 Cost guards (a miss stops at the start position, a `pos` near the end of
-an ASCII text is not walked, a loop does one engine call per step, a
-`Match` read copies only its piece of a bytes-like haystack, a one-shot
-call reads one in place, only `bytes` data releases the GIL, a rotation
-through many patterns builds no new search state) assert counts, not
-wall-clock time. They use the `counted(fn)` fixture from
-`tests/conftest.py`, which runs `fn` and returns the `rurex._counters()`
-dict (`walked`, `transcoded`, `anchored`, `searched`, `copied`, `caches`,
-`detached`, `scanned`).
+an ASCII text is not walked, a loop does one engine call per match,
+`finditer` and a scanner's `search` release the GIL once per batch and
+not for the first match, a stop at the last match does not search the
+text after it, a `search` of a short window of a large haystack keeps the
+GIL, a `Match` read copies only its piece of a bytes-like haystack, a
+one-shot call reads one in place, only `bytes` data releases the GIL in a
+one-shot call, a rotation through many patterns builds no new search
+state) assert counts, not wall-clock time. They use the `counted(fn)`
+fixture from `tests/conftest.py`, which runs `fn` and returns the
+`rurex._counters()` dict (`walked`, `transcoded`, `anchored`, `searched`,
+`copied`, `caches`, `detached`, `scanned`, `waited`).
 `_counters` exists only in a build with the `counters` Cargo feature, so
 the tests skip on a plain build; with `RUREX_REQUIRE_COUNTERS=1` the
 skip becomes a failure. CI and `make test-all` set it. Do not add
@@ -237,6 +240,12 @@ listed in the `DRIFT` table of `tests/rustregex/expected.py` and
 `tests/divergences/red_expected.py`, applied by `tests/oracle_drift.py`.
 Add an entry when a new Python version changes an oracle
 answer; the suite fails on a missing or stale entry.
+
+Any other test that gives one pattern to both `re` and rurex must use
+syntax that both accept on every supported Python. For the end of the
+text, write `$` on a haystack with no newline: `re` accepts `\z` only from
+3.14, and rurex rejects `\Z`. Run a new parity test on a Python older than
+3.14 before you push it.
 
 ## regex-engine-divergences corpus (two modes)
 

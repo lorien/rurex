@@ -47,11 +47,15 @@
   `^`/`\A` at the window start; the variant is the whole-window engine —
   read `src/regex.rs:fullmatch_from`, which runs the engine over
   `hay = &s[pb..eb]`, and ran `tests/test_fullmatch_verbose_comment.py`.
-- `spec/docs/architecture.md:122` — the whole-window engine is composed on
+- `spec/docs/architecture.md:234` — the whole-window engine is composed on
   the parsed pattern, built with no NFA size limit, and a failed build
   raises — read `Engine::new_whole`, `Regex::variant`, and ran the
   size-limit edge tests.
-- `spec/docs/architecture.md:190` — "The `fullmatch` and start-anchored
+- `spec/docs/architecture.md:136` — `search_from` and `fullmatch_from`
+  (the whole-window engine) pass `eb - pb` to `maybe_detach`, with no
+  anchored/fallback branch — read `src/regex.rs:fullmatch_from`, which
+  passes `hay.len()` for `hay = &s[pb..eb]` and `&b[pb..eb]`.
+- `spec/docs/architecture.md:318` — "The `fullmatch` and start-anchored
   engines are built on first use and own their own slots" — still true:
   `Regex::whole` and `Regex::start_anchored` are `OnceLock` cells.
 - `spec/docs/testing.md:31` — the new test file, its skip rule and its

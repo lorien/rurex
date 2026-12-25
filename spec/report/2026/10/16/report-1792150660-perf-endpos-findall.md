@@ -56,7 +56,9 @@
   dense `finditer` loops. [acted — the premise was wrong: an iterator
   step runs in `per_step`, which never detaches, so there is no
   per-match release to tune; `api.md` claimed the release and is
-  corrected.]
+  corrected. `finditer` and the scanner's `search` now scan a batch
+  ahead and release the GIL once per large batch (see
+  `spec/docs/architecture.md`, matching path).]
 
 ### Tooling/process
 

@@ -3,8 +3,12 @@ fullmatch, findall/finditer, split, sub/subn — differentially compared
 against the stdlib re where semantics are shared."""
 
 import copy
+import inspect
 import pickle
+import pydoc
 import re as stdre
+import subprocess
+import sys
 
 import pytest
 
@@ -203,6 +207,149 @@ def test_unhashable_group_argument_raises_type_error_like_re():
             plain_ref.group(bad)
 
 
+class Index:
+    """An object that `operator.index` accepts, and that is not an `int`."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def __index__(self):
+        return self.value
+
+    def __repr__(self):
+        return f"Index({self.value})"
+
+
+def outcome(call):
+    """What a call returned, or the type and message of what it raised."""
+    try:
+        return call()
+    except Exception as exc:  # noqa: BLE001 - compared by the caller
+        return type(exc), str(exc)
+
+
+OFFSET_METHODS = ("start", "end", "span")
+# The argument tuples of one call: first those that name a group, then those
+# that raise.
+GROUP_ARGUMENTS = [
+    (), (0,), (1,), (2,), (True,), (False,), (Index(1),), (Index(2),), ("w",),
+    (3,), (-1,), (2**70,), (-(2**70),), (Index(3),), (Index(-1),), (Index(2**70),),
+    (None,), (1.0,), ("no",), ("\udc80",), (b"w",), ([],),
+]
+
+
+@pytest.mark.parametrize("args", GROUP_ARGUMENTS, ids=ascii)
+@pytest.mark.parametrize("bytes_mode", [False, True], ids=["str", "bytes"])
+@pytest.mark.parametrize("name", OFFSET_METHODS)
+def test_offset_methods_take_the_groups_re_takes(name, bytes_mode, args):
+    # Group 2 does not participate: its offsets are -1.
+    pattern, text = (rb"(?P<w>e)(b)?", b"ae") if bytes_mode else (r"(?P<w>é)(b)?", "aé")
+    ours, theirs = rurex.compile(pattern).search(text), stdre.compile(pattern).search(text)
+    expected = outcome(lambda: getattr(theirs, name)(*args))
+    assert outcome(lambda: getattr(ours, name)(*args)) == expected
+    assert outcome(lambda: getattr(rurex.Match, name)(ours, *args)) == expected
+
+
+@pytest.mark.parametrize("name", OFFSET_METHODS)
+def test_offset_methods_refuse_other_argument_shapes(name):
+    m = rurex.compile(r"(a)(b)?").search("a")
+    method, unbound = getattr(m, name), getattr(rurex.Match, name)
+    whole = method()
+    too_many = f"Match.{name}() takes from 0 to 1 positional arguments but %d were given"
+    keyword = f"Match.{name}() got some positional-only arguments passed as keyword arguments: 'group'"
+    unexpected = f"Match.{name}() got an unexpected keyword argument 'x'"
+    for call, message in [
+        (lambda: method(1, 2), too_many % 2),
+        (lambda: method(1, 2, 3), too_many % 3),
+        (lambda: unbound(m, 1, 2), too_many % 2),
+        (lambda: method(group=0), keyword),
+        (lambda: method(1, group=0), keyword),
+        (lambda: unbound(m, group=0), keyword),
+        (lambda: method(x=0), unexpected),
+        (lambda: method(1, x=0), unexpected),
+    ]:
+        assert outcome(call) == (TypeError, message)
+    # An empty keyword dict is no argument at all.
+    assert method(**{}) == whole
+
+
+@pytest.mark.parametrize("name", OFFSET_METHODS)
+def test_offset_methods_refuse_a_receiver_that_is_not_a_match(name):
+    ours, theirs = getattr(rurex.Match, name), getattr(stdre.Match, name)
+    foreign = stdre.match("a", "a")
+    for args in [(), (5,), (5, 0), ("a",), (rurex.Match,)]:
+        error, message = outcome(lambda: theirs(*args))
+        assert outcome(lambda: ours(*args)) == (error, message.replace("re.Match", "rurex.Match"))
+    assert outcome(lambda: ours(foreign))[0] is TypeError
+    assert outcome(lambda: ours.__get__(foreign))[0] is TypeError
+
+
+@pytest.mark.parametrize(
+    ("name", "doc"),
+    [
+        ("start", "Start offset of a group (-1 if it did not participate)."),
+        ("end", "End offset of a group (-1 if it did not participate)."),
+        ("span", "(start, end) offsets of a group ((-1, -1) if it did not\nparticipate)."),
+    ],
+)
+def test_offset_methods_describe_themselves(name, doc):
+    m = rurex.search("a", "a")
+    bound, unbound = getattr(m, name), getattr(rurex.Match, name)
+    reference = getattr(stdre.Match, name)
+    for method in (bound, unbound):
+        assert method.__name__ == name
+        assert method.__qualname__ == f"Match.{name}"
+        assert method.__doc__ == doc
+        assert method.__text_signature__ == "(group=0, /)"
+        assert str(inspect.signature(method)) == "(group=0, /)"
+    assert type(unbound) is type(reference)
+    assert type(bound) is type(getattr(stdre.match("a", "a"), name))
+    assert unbound.__objclass__ is rurex.Match
+    assert bound.__self__ is m
+    assert repr(unbound) == repr(reference).replace("re.Match", "rurex.Match")
+    assert unbound is rurex.Match.__dict__[name]
+    rendered = pydoc.render_doc(unbound, renderer=pydoc.plaintext)
+    assert f"{name}(group=0, /)" in rendered
+    assert doc.splitlines()[0] in rendered
+
+
+REIMPORT = """
+import sys
+import rurex
+
+match_type = rurex.Match
+original = match_type.__dict__["end"]
+{change}
+for name in [name for name in sys.modules if name.partition(".")[0] == "rurex"]:
+    del sys.modules[name]
+import rurex
+
+assert rurex.Match is match_type
+m = rurex.search("(é)(b)?", "aé")
+assert (m.start(), m.start(1), m.start(2)) == (1, 1, -1)
+assert (original(m), original(m, 1), original(m, 2)) == (2, 2, -1)
+{check}
+"""
+
+
+@pytest.mark.parametrize(
+    ("change", "check"),
+    [
+        ("", "assert (m.end(), m.end(1)) == (2, 2)"),
+        ("match_type.end = lambda self: 'patched'", "assert m.end() == 'patched'"),
+        ("del match_type.end", "assert not hasattr(m, 'end')"),
+    ],
+    ids=["unchanged", "patched", "deleted"],
+)
+def test_a_second_import_leaves_the_match_type_as_it_is(change, check):
+    # The type outlives the module, so the module's initialization runs again
+    # on a type that a caller may have changed. In a subprocess, because the
+    # change is process-wide.
+    script = REIMPORT.format(change=change, check=check)
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
 def test_regs_is_a_tuple_of_pairs_like_re():
     # re.Match.regs is a tuple of (start, end) pairs, group 0 first,
     # (-1, -1) for a group that did not participate; it is hashable and
@@ -228,6 +375,33 @@ def test_match_lastindex_lastgroup():
     assert m.lastgroup is None
     m = rurex.compile(r"(a)(?P<x>b)").prefixmatch("ab")
     assert m.lastindex == 2 and m.lastgroup == "x"
+
+
+@pytest.mark.parametrize("method", ["search", "match", "fullmatch"])
+@pytest.mark.parametrize(
+    "pattern, text, args",
+    [
+        (r"\w+", "h\u00e9llo w\u00f6rld", ()),
+        (r"\w+", "h\u00e9llo w\u00f6rld", (6,)),
+        (r"\w+", "h\u00e9llo w\u00f6rld", (6, 9)),
+        (rb"\w+", b"hello world", ()),
+        (rb"\w+", b"hello world", (6,)),
+        (rb"\w+", b"hello world", (6, 9)),
+    ],
+)
+def test_a_match_without_groups_reports_the_whole_match_only(method, pattern, text, args):
+    ours = getattr(rurex.compile(pattern), method)(text, *args)
+    theirs = getattr(stdre.compile(pattern), method)(text, *args)
+    assert (ours is None) == (theirs is None)
+    if theirs is None:
+        return
+    assert ours.span() == theirs.span()
+    assert ours.regs == theirs.regs
+    assert ours.group() == theirs.group()
+    assert ours.groups() == theirs.groups() == ()
+    assert ours.groupdict() == theirs.groupdict() == {}
+    assert ours.lastindex is None and ours.lastgroup is None
+    assert (ours.pos, ours.endpos) == (theirs.pos, theirs.endpos)
 
 
 def test_match_errors():
@@ -507,3 +681,20 @@ def test_expand_keeps_a_lone_surrogate_in_a_group_or_template():
             theirs.value.pos,
             theirs.value.pattern,
         ), tpl
+
+
+@pytest.mark.parametrize("pattern", ["\\w+", b"\\w+"], ids=["str", "bytes"])
+def test_match_releases_its_pattern_and_string(pattern):
+    # A Match owns one reference to its pattern and one to the searched
+    # string; freeing it must return both. The string is built at run
+    # time: a compile-time constant can be immortal, with a fixed count.
+    string = "a" * int("40")
+    if isinstance(pattern, bytes):
+        string = string.encode()
+    pattern = rurex.compile(pattern)
+    before = (sys.getrefcount(pattern), sys.getrefcount(string))
+    matches = [pattern.search(string) for _ in range(3)]
+    assert sys.getrefcount(pattern) == before[0] + 3
+    assert sys.getrefcount(string) == before[1] + 3
+    del matches
+    assert (sys.getrefcount(pattern), sys.getrefcount(string)) == before

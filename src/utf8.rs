@@ -645,24 +645,36 @@ impl Units<'_> {
 /// would hold.
 const CURSOR_MIN_UNITS: usize = 1 << 14;
 
-/// The last large warm string this thread located a `pos` in, and where.
+/// The last large warm string this thread located a `pos` in, and a known
+/// position in it. The last call with `pos > 0` or an `endpos` left it: its
+/// window start, or the end of the match if it was a `match` that matched.
+/// Any other call does not move the cursor.
 ///
-/// It holds a strong reference, so the string cannot be freed and its
-/// address cannot name a different string while the entry lives: a hit on
-/// the address is a hit on the same string, whose text never changes.
-/// The price is that the string outlives its last user reference until
-/// the thread's next qualifying call replaces the entry, or the thread
-/// exits.
-struct Cursor {
-    string: Py<PyString>,
-    /// Character index and the byte offset of that character in the
-    /// string's UTF-8 cache.
-    chars: usize,
-    bytes: usize,
+/// The cursor is two thread-locals. `CURSOR_AT` is plain data, so reading
+/// it on every call costs no destructor check: the address of the string
+/// and the character index and byte offset of that position.
+/// `CURSOR_HOLD` owns the strong reference that keeps the string, and so
+/// its address, from being freed and reused by a different string while
+/// `CURSOR_AT` names it: a hit on the address is a hit on the same string,
+/// whose text never changes. It is touched only when the cursor moves to
+/// another string. The price is that the string outlives its last user
+/// reference until the thread's next qualifying call replaces the entry, or
+/// the thread exits.
+///
+/// Invariant: `CURSOR_AT` names a string only while `CURSOR_HOLD` holds
+/// it. The hold's destructor, which runs when the thread exits, clears
+/// `CURSOR_AT` first.
+struct Hold(Option<Py<PyString>>);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let _ = CURSOR_AT.try_with(|at| at.set((0, 0, 0)));
+    }
 }
 
 thread_local! {
-    static CURSOR: std::cell::Cell<Option<Cursor>> = const { std::cell::Cell::new(None) };
+    static CURSOR_AT: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
+    static CURSOR_HOLD: std::cell::RefCell<Hold> = const { std::cell::RefCell::new(Hold(None)) };
 }
 
 /// A warm string's units plus a known `(character, byte)` pair in its
@@ -713,78 +725,120 @@ impl<'a> WarmText<'a> {
         self.units.utf8_len(from, to)
     }
 
-    /// Record that character `chars` of `string` starts at byte `bytes`,
-    /// for the next call on the same string. Replaces the entry of any
-    /// other string, whose reference is released after the cell holds the
-    /// new entry: the release can run a `str` subclass's `__del__`, which
-    /// may call back in.
-    pub(crate) fn remember(&self, string: &Bound<'_, PyAny>, chars: usize, bytes: usize) {
-        if self.len() < CURSOR_MIN_UNITS {
-            return;
-        }
-        let _released = CURSOR
-            .try_with(|cell| match cell.take() {
-                Some(mut cursor) if cursor.string.as_ptr() == string.as_ptr() => {
-                    cursor.chars = chars;
-                    cursor.bytes = bytes;
-                    cell.set(Some(cursor));
-                    None
-                }
-                old => {
-                    let string = string.cast::<PyString>().expect("a str").clone().unbind();
-                    cell.set(Some(Cursor {
-                        string,
-                        chars,
-                        bytes,
-                    }));
-                    old
-                }
-            })
-            .ok()
-            .flatten();
+    /// Whether the string is large enough for the cursor to follow it: a
+    /// call on it then records a position with `remember`.
+    pub(crate) fn has_cursor(&self) -> bool {
+        self.len() >= CURSOR_MIN_UNITS
     }
 }
 
-/// The units of `obj` when `view` is its filled UTF-8 cache, else `None`,
-/// anchored at this thread's cursor when it points into `obj`. Comparing
-/// the view's address with the cache's is exact: a view that is a
-/// transcode, a window or another string's text never shares it.
-pub(crate) fn warm_units<'py>(obj: &Bound<'py, PyAny>, view: &str) -> Option<WarmText<'py>> {
+/// Move this thread's cursor: character `chars` of `string` starts at byte
+/// `bytes` of its UTF-8 cache. Only for a string whose
+/// `WarmText::has_cursor` is true.
+pub(crate) fn remember(string: &Bound<'_, PyAny>, chars: usize, bytes: usize) {
+    let at = string.as_ptr() as usize;
+    if CURSOR_AT.get().0 == at {
+        CURSOR_AT.set((at, chars, bytes));
+    } else {
+        remember_another(string, chars, bytes);
+    }
+}
+
+/// `remember` when the cursor stands in another string (or in none). That
+/// string is released after both cells hold the new entry: the release can
+/// run a `str` subclass's `__del__`, which may call back in.
+#[cold]
+fn remember_another(string: &Bound<'_, PyAny>, chars: usize, bytes: usize) {
+    let held = string.cast::<PyString>().expect("a str").clone().unbind();
+    let _released = CURSOR_HOLD
+        .try_with(|hold| {
+            // The cell is not borrowed while the old string is
+            // released, which is after this closure returns.
+            let old = hold.borrow_mut().0.replace(held);
+            CURSOR_AT.set((string.as_ptr() as usize, chars, bytes));
+            old
+        })
+        .ok()
+        .flatten();
+}
+
+/// What one read of a `str`'s PEP 393 header says about it, for the
+/// callers that need the answer to several questions at once: is it
+/// ASCII, how many characters, and (when its UTF-8 cache is the view
+/// being read) its units. Each of those used to read the layout again.
+pub(crate) struct StrProbe<'py> {
+    /// The `state.ascii` bit: one byte per character, offsets coincide.
+    pub(crate) ascii: bool,
+    /// `None` for a string whose storage the layout cannot describe (a
+    /// legacy string that was never readied).
+    storage: Option<Storage>,
+    _py: std::marker::PhantomData<&'py ()>,
+}
+
+struct Storage {
+    len: usize,
+    data: *const u8,
+    cache: *const u8,
+    kind: u32,
+}
+
+/// Read `obj`'s header once; `None` when it is not a `str` or the layout
+/// is not validated (every fast path off).
+pub(crate) fn probe<'py>(obj: &Bound<'py, PyAny>) -> Option<StrProbe<'py>> {
     let s = obj.cast::<PyString>().ok()?;
     let l = layout(obj.py())?;
     let p = s.as_ptr() as *const u8;
     let state = read_u32(p, l.state);
-    if l.ascii(state) || utf8_cache(p, l) != view.as_ptr() {
-        return None;
+    let storage = ucs_data(p, l, state).map(|data| Storage {
+        len: read_usize(p, l.length),
+        data,
+        cache: utf8_cache(p, l),
+        kind: l.kind(state),
+    });
+    Some(StrProbe {
+        ascii: l.ascii(state),
+        storage,
+        _py: std::marker::PhantomData,
+    })
+}
+
+impl<'py> StrProbe<'py> {
+    /// The length in characters, when the storage is readable.
+    pub(crate) fn len(&self) -> Option<usize> {
+        self.storage.as_ref().map(|s| s.len)
     }
-    let data = ucs_data(p, l, state)?;
-    let len = read_usize(p, l.length);
-    // SAFETY: `data`, `len` and the kind come from the validated layout,
-    // so the storage holds `len` units of that width, aligned as CPython
-    // reads them; the string outlives `'py`.
-    let units = unsafe {
-        match l.kind(state) {
-            1 => Units::One(slice::from_raw_parts(data, len)),
-            2 => Units::Two(slice::from_raw_parts(data as *const u16, len)),
-            4 => Units::Four(slice::from_raw_parts(data as *const u32, len)),
-            _ => return None,
+
+    /// The units of a non-ASCII `str` whose CPython UTF-8 cache is filled
+    /// and is `view`, borrowed for the call, anchored at this
+    /// thread's cursor when it points into the string. Comparing the
+    /// view's address with the cache's is exact: a view that is a
+    /// transcode, a window or another string's text never shares it.
+    pub(crate) fn warm_units(&self, obj: &Bound<'py, PyAny>, view: &str) -> Option<WarmText<'py>> {
+        let storage = self.storage.as_ref()?;
+        if self.ascii || storage.cache != view.as_ptr() {
+            return None;
         }
-    };
-    let mut text = WarmText::new(units);
-    if len >= CURSOR_MIN_UNITS {
-        text.anchor = CURSOR
-            .try_with(|cell| {
-                let cursor = cell.take();
-                let anchor = match &cursor {
-                    Some(c) if c.string.as_ptr() == obj.as_ptr() => (c.chars, c.bytes),
-                    _ => (0, 0),
-                };
-                cell.set(cursor);
-                anchor
-            })
-            .unwrap_or((0, 0));
+        let len = storage.len;
+        // SAFETY: `data`, `len` and the kind come from the validated layout,
+        // so the storage holds `len` units of that width, aligned as CPython
+        // reads them; the string outlives `'py`.
+        let units = unsafe {
+            match storage.kind {
+                1 => Units::One(slice::from_raw_parts(storage.data, len)),
+                2 => Units::Two(slice::from_raw_parts(storage.data as *const u16, len)),
+                4 => Units::Four(slice::from_raw_parts(storage.data as *const u32, len)),
+                _ => return None,
+            }
+        };
+        let mut text = WarmText::new(units);
+        if text.has_cursor() {
+            let (at, chars, bytes) = CURSOR_AT.get();
+            if at == obj.as_ptr() as usize {
+                text.anchor = (chars, bytes);
+            }
+        }
+        Some(text)
     }
-    Some(text)
 }
 
 /// True when `obj` is a `str` (compact or a subclass instance) whose

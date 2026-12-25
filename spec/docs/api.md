@@ -133,8 +133,19 @@ translated to engine byte offsets internally.
   groups; unmatched groups are the empty string (like `re.findall`;
   `re.split` is the method that yields `None`).
 - `finditer(text, pos=0, endpos=None) -> FindIter` — a lazy iterator
-  of `Match`; each step scans with the GIL held (`per_step`: a step
-  ends just past the previous match, so a handoff would not be repaid).
+  of `Match`, with the same results as `re`. A pull finds the one match
+  asked for and keeps the GIL, like `re`, until the scan has covered 4 KB.
+  After that it scans ahead of the caller (as many matches as it has found
+  so far, up to 1024) and releases the GIL once per batch, not once per
+  match. A caller that stops early has found at most twice the matches it
+  took. For a pattern that needs no look-ahead past a match's end, the
+  search for the extra ones starts no match more than 64 KiB past the end of
+  the first match of its batch, so it does not read the rest of the text; a
+  pattern that reads on after a match (`a.*z|a`) can still read to the end
+  of the text for each match. This happens only after the GIL was released.
+  The scan reads a snapshot of a bytes-like `text` made at
+  creation, so a later write is not seen. The cold `str` transcode at
+  creation can release the GIL too.
 - `count(text, pos=0, endpos=None) -> int` — the number of matches in
   the window, exactly `len(finditer(text, pos, endpos))` and therefore
   `len(findall(...))`: same window, same left-to-right advancement,
@@ -153,7 +164,9 @@ translated to engine byte offsets internally.
   `match()`/`search()` over one text, like `re.Pattern.scanner`
   (CPython's `_sre.SRE_Scanner`). The scanner exposes `.pattern`,
   `.search()` (next unanchored match) and `.match()` (next match
-  anchored at the cursor).
+  anchored at the cursor). `.search()` scans ahead like `finditer` and
+  `.match()` does not: it drops the matches found ahead and matches at
+  the cursor, so mixing the two gives `re`'s answers.
   `SRE_Scanner` parity quirk preserved: a `match()` miss ends the
   scanner — every later `match()` and `search()` returns `None`.
 
@@ -238,12 +251,14 @@ are not blocked. An exception raised by a haystack's `__buffer__` is
 reported as the same `TypeError` `re` raises, and the exporter is asked
 once; a template `repl`'s exception keeps its own type and message, as
 in `re`. A callable's returned exporter still takes rurex's `TypeError`
-message, matching `re`'s type but not its wording. A scan over any
-buffer but a `memoryview` of a `bytes`
+message, matching `re`'s type but not its wording. A one-shot scan
+(`search`, `count`, ...) over any buffer but a `memoryview` of a `bytes`
 object keeps the GIL (a read-only mmap or NumPy view can still sit over
 writable memory), so on a GIL build no other Python thread writes the
 buffer meanwhile, and only `bytes` data lets other threads run during a
-long scan. A callable `repl` can still write the buffer between steps.
+long one-shot scan. `finditer` and the scanner scan a snapshot (below), so
+they can release the GIL over any bytes-like input. A callable `repl` can
+still write the buffer between steps.
 On a free-threaded build a thread that writes the buffer during a scan
 can make its results wrong or inconsistent. That is formally undefined
 behavior in Rust terms and the same exposure as `re` there; in practice
@@ -256,7 +271,12 @@ input, because the stable ABI has no buffer access before Python 3.11.
 `finditer` and `scanner` copy once at creation — iteration sees a
 snapshot, so unlike `re` (which locks the buffer and raises
 `BufferError` on resize during iteration), mutation is simply invisible
-to the iterator.
+to the iterator. Threads may pull from one `finditer` iterator or one
+scanner, and every match goes to exactly one caller. As in `re`, the calls
+run one at a time while the interpreter has a GIL (a pull that finds
+another one running waits), and without one (a free-threaded build, unless
+`PYTHON_GIL=1`) the second caller raises ValueError "regular expression
+scanner already executing".
 
 ## RegexSet objects
 
@@ -307,9 +327,13 @@ exact `str`/`bytes`, and a plain copy for a subclass.
 `sub`/`subn`/`expand` templates are parsed eagerly (before scanning,
 like `re`): a bad template raises even when nothing matches. The
 messages mirror `re` (`bad escape \q at position 0`, `invalid group
-reference 1 at position 1`, `missing >, unterminated name`). One
-CPython quirk is preserved: an unknown name in `\g<name>` raises
-`IndexError: unknown group name 'x'`, not `rurex.error`.
+reference 1 at position 1`, `missing >, unterminated name`). A group
+name in `\g<...>` is validated first: an empty name is `missing group
+name`, and a malformed name is `bad character in group name '1a'` at
+the first character inside `<` (`bytes` templates show non-ASCII bytes
+escaped). One CPython quirk is preserved: a valid but unknown name in
+`\g<name>` raises `IndexError: unknown group name 'x'`, not
+`rurex.error`.
 
 A template that parses is cached on its pattern (16 per pattern, oldest
 dropped first), so repeating `sub`, `subn` or `expand` with it does not

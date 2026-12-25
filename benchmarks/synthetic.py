@@ -92,6 +92,17 @@ class Form(NamedTuple):
     patterns: tuple = ()
     mutable: bool = False
     window: tuple | None = None
+    document: object = None
+
+
+# The early-stop forms' document: 2,100 matches two bytes apart, then 8 MiB
+# with no match, so a caller that stops at the 2,100th match leaves a long
+# suffix that a look-ahead search must not scan.
+EARLY_STOP_PULLS = 2100
+
+
+def early_stop_document():
+    return b"a " * EARLY_STOP_PULLS + b"x" * (8 * 1024 * 1024)
 
 
 FORMS = {
@@ -151,6 +162,28 @@ FORMS = {
     # per-call cost here, which the corpus run cannot show (its posts
     # hold about one piece each, and the call overhead dominates).
     "split-str": Form(storage="ascii", pattern=r"\s+", op="split"),
+    # A whole `finditer` or scanner `search` loop over one document:
+    # the loops scan ahead of the caller and release the GIL once per
+    # batch, so the thread count is the point. `words` is dense
+    # (about 50,000 matches, a match every 9 bytes, where the Python side
+    # dominates), `markers` finds the 1,267 marker words (a match every
+    # 370 bytes, where the engine dominates), `first` takes one match of an
+    # iterator that is dropped, which is what the ramp keeps cheap.
+    "finditer-words": Form(storage="bytes", pattern=rb"\S+", op="finditer"),
+    "finditer-markers": Form(storage="bytes", pattern=rb"\w+", op="finditer"),
+    "finditer-first": Form(storage="bytes", pattern=rb"\S+", op="first"),
+    "scanner-words": Form(storage="bytes", pattern=rb"\S+", op="scanner"),
+    # A caller that stops at the last match of a document whose suffix has no
+    # more: the refill that takes the remaining matches must not go on to
+    # scan the suffix for one nobody asked for.
+    "early-stop-finditer": Form(
+        storage="bytes", pattern=rb"a", op="stop-finditer",
+        document=early_stop_document,
+    ),
+    "early-stop-scanner": Form(
+        storage="bytes", pattern=rb"a", op="stop-scanner",
+        document=early_stop_document,
+    ),
 }
 
 class Call(NamedTuple):
@@ -164,6 +197,8 @@ def make_document(form):
     """Build the form's document. A new object every call: only the
     point decides whether to reuse it, which is what makes the `fresh`
     forms cold."""
+    if form.document is not None:
+        return form.document()
     if form.storage == "bytes":
         text = suite.regime_text("bytes", DOC_CHARS, token=form.token)
         return bytearray(text) if form.mutable else text
@@ -195,6 +230,8 @@ def result_check(value):
         }
     if value is None:
         return {"kind": "miss"}
+    if isinstance(value, int):
+        return {"kind": "count", "n": value}
     return {"kind": "match", "span": list(value.span())}
 
 
@@ -266,6 +303,30 @@ def build(form):
     elif form.op == "split":
         def one(doc):
             return rx.split(doc)
+    elif form.op == "finditer":
+        def one(doc):
+            return sum(1 for _ in rx.finditer(doc))
+    elif form.op == "first":
+        def one(doc):
+            return next(rx.finditer(doc))
+    elif form.op == "scanner":
+        def one(doc):
+            scanner, n = rx.scanner(doc), 0
+            while scanner.search() is not None:
+                n += 1
+            return n
+    elif form.op == "stop-finditer":
+        def one(doc):
+            it = rx.finditer(doc)
+            for _ in range(EARLY_STOP_PULLS - 1):
+                next(it)
+            return next(it)
+    elif form.op == "stop-scanner":
+        def one(doc):
+            scanner = rx.scanner(doc)
+            for _ in range(EARLY_STOP_PULLS - 1):
+                scanner.search()
+            return scanner.search()
     else:
         sub = rx.sub
 

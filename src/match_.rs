@@ -1,5 +1,6 @@
 //! The `Match` type returned by the matching methods.
 
+use std::mem::ManuallyDrop;
 use std::sync::Arc;
 
 use pyo3::exceptions::{PyIndexError, PyTypeError};
@@ -147,8 +148,10 @@ impl<'a, 'py> FromPyObject<'a, 'py> for GroupArg {
 /// conversion work happens after construction.
 #[pyclass(name = "Match", module = "rurex", frozen)]
 pub struct Match {
-    re: Py<Regex>,
-    string: Py<PyAny>,
+    // `ManuallyDrop`: released in `Drop for Match`, without `Py::drop`'s
+    // thread-local attach check.
+    re: ManuallyDrop<Py<Regex>>,
+    string: ManuallyDrop<Py<PyAny>>,
     pos: usize,
     /// The effective `endpos`, fixed when the match is built, as `re`
     /// does: clamped to the haystack length, which is the value when no
@@ -164,6 +167,28 @@ pub struct Match {
     bytes_mode: bool,
 }
 
+impl Drop for Match {
+    fn drop(&mut self) {
+        // A detached thread has no current thread state. The stable
+        // ABI has no such query, so the abi3 build skips the check.
+        #[cfg(not(feature = "abi3"))]
+        debug_assert!(
+            !unsafe { pyo3::ffi::compat::PyThreadState_GetUnchecked() }.is_null(),
+            "Match dropped while detached from the interpreter"
+        );
+        // SAFETY: every `Match` is dropped with the thread attached:
+        // by `tp_dealloc`, or as an unconverted value in code holding
+        // `Python<'_>`. A `Match` must never be built, moved into or
+        // dropped inside a detached closure. Each field is taken
+        // exactly once, here.
+        unsafe {
+            let py = Python::assume_attached();
+            drop(ManuallyDrop::take(&mut self.re).into_bound(py));
+            drop(ManuallyDrop::take(&mut self.string).into_bound(py));
+        }
+    }
+}
+
 impl Match {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -176,8 +201,8 @@ impl Match {
         bytes_mode: bool,
     ) -> Self {
         Match {
-            re,
-            string,
+            re: ManuallyDrop::new(re),
+            string: ManuallyDrop::new(string),
             pos,
             endpos,
             spans_py,
@@ -598,6 +623,211 @@ impl Match {
         };
         error::make_error(py, &e.msg, template_obj, pos, lineno, colno)
             .unwrap_or_else(|_| error::PatternError::new_err(e.msg))
+    }
+}
+
+/// `Match.start()` and `Match.end()` called with no argument, without
+/// PyO3's argument handling.
+///
+/// A lexer loop calls `m.end()` once per token, and PyO3 0.30's generic
+/// argument extraction and attach bookkeeping cost more than the rest of
+/// that call. PyO3 has no option for a cheaper calling convention, so
+/// `install` puts a method descriptor of ours in the place of PyO3's. Ours
+/// answers the call without arguments and passes every other call on, as
+/// received, to the function PyO3 generated from `#[pymethods]`, which
+/// stays the one definition of the arguments, the errors and the docs.
+///
+/// Not in the `abi3` build: the descriptor's layout is not part of the
+/// limited API, so that build keeps PyO3's methods.
+#[cfg(not(feature = "abi3"))]
+pub(crate) mod offset_call {
+    use std::ffi::CStr;
+    use std::sync::OnceLock;
+
+    #[cfg(test)]
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use pyo3::ffi;
+    use pyo3::prelude::*;
+    use pyo3::types::PyType;
+
+    use super::Match;
+
+    type Function = ffi::PyCFunctionFastWithKeywords;
+
+    /// The functions PyO3 generated, set before ours can be called.
+    static PYO3_START: OnceLock<Function> = OnceLock::new();
+    static PYO3_END: OnceLock<Function> = OnceLock::new();
+
+    /// Test-only failure point after the descriptor definition is read.
+    #[cfg(test)]
+    static FAIL_NEXT_REPLACE: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn start(
+        slf: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargs: ffi::Py_ssize_t,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        // SAFETY: called by the interpreter through the descriptor `install`
+        // made, which is what `offset` requires.
+        unsafe { offset(&PYO3_START, |(start, _)| start, slf, args, nargs, kwnames) }
+    }
+
+    unsafe extern "C" fn end(
+        slf: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargs: ffi::Py_ssize_t,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        // SAFETY: as in `start`.
+        unsafe { offset(&PYO3_END, |(_, end)| end, slf, args, nargs, kwnames) }
+    }
+
+    /// One offset of group 0 when the call has no argument, `pyo3`'s answer
+    /// otherwise.
+    ///
+    /// Nothing here can panic with a `Match` that a matching method built (a
+    /// panic would abort, as in any `extern "C"` function), or drop a Python
+    /// reference: PyO3 does not know that this thread is attached. The only
+    /// error raised here is the `MemoryError` of the result's allocation.
+    ///
+    /// # Safety
+    ///
+    /// The arguments are those of a `METH_FASTCALL | METH_KEYWORDS` method
+    /// that the interpreter calls on an attached thread, through a method
+    /// descriptor of the `Match` type.
+    #[inline(always)]
+    unsafe fn offset(
+        pyo3: &OnceLock<Function>,
+        pick: impl FnOnce((usize, usize)) -> usize,
+        slf: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargs: ffi::Py_ssize_t,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        if nargs == 0 && kwnames.is_null() {
+            // SAFETY: the interpreter calls a method on an attached thread
+            // and keeps `slf` alive for the call. The descriptor has checked
+            // that `slf` is an instance of its type, `Match`.
+            let this = unsafe {
+                Borrowed::from_ptr(Python::assume_attached(), slf).cast_unchecked::<Match>()
+            };
+            debug_assert!(this.is_instance_of::<Match>());
+            // `Match` is frozen: no borrow flag, and no lock on a
+            // free-threaded build.
+            if let Some(&Some(span)) = this.get().spans_py.first() {
+                // SAFETY: the thread is attached. A null result carries the
+                // `MemoryError` that is this function's own error result.
+                return unsafe { ffi::PyLong_FromSsize_t(pick(span) as ffi::Py_ssize_t) };
+            }
+        }
+        let pyo3 = pyo3.get().expect("set by `install`");
+        // SAFETY: PyO3's function for the same method and calling convention,
+        // given the call unchanged.
+        unsafe { pyo3(slf, args, nargs, kwnames) }
+    }
+
+    /// Replace the `start` and `end` descriptors of `match_type`, which is
+    /// the `Match` type. Only the first call in the process does so, before any
+    /// code can use the type.
+    pub(crate) fn install(match_type: &Bound<'_, PyType>) -> PyResult<()> {
+        replace(match_type, c"start", &PYO3_START, start)?;
+        replace(match_type, c"end", &PYO3_END, end)
+    }
+
+    fn replace(
+        match_type: &Bound<'_, PyType>,
+        name: &'static CStr,
+        pyo3: &OnceLock<Function>,
+        function: Function,
+    ) -> PyResult<()> {
+        // The type outlives the module. A new import, an import in a
+        // sub-interpreter that shares the GIL, or an import after a failed
+        // one runs this again on the same type, whose attribute is then ours
+        // or what a caller made of it. It stays as it is.
+        if pyo3.get().is_some() {
+            return Ok(());
+        }
+        let method = match_type.getattr(name)?;
+        assert_eq!(method.get_type_ptr(), &raw mut ffi::PyMethodDescr_Type);
+        // SAFETY: the type check above makes this a `PyMethodDescrObject`.
+        // Its `d_method` points to the definition the type was built from,
+        // which lives as long as the type, and nothing writes to it.
+        let def = unsafe { *(*method.as_ptr().cast::<ffi::PyMethodDescrObject>()).d_method };
+        assert_eq!(def.ml_flags, ffi::METH_FASTCALL | ffi::METH_KEYWORDS);
+        // SAFETY: the flags say which member of the union is set.
+        let generated = unsafe { def.ml_meth.PyCFunctionFastWithKeywords };
+        #[cfg(test)]
+        if FAIL_NEXT_REPLACE.swap(false, Ordering::Relaxed) {
+            return Err(pyo3::exceptions::PyMemoryError::new_err(
+                "injected descriptor replacement failure",
+            ));
+        }
+        // The descriptor points into the definition, so it is never freed.
+        // The name and the doc, with its signature, are PyO3's statics.
+        let def = Box::leak(Box::new(ffi::PyMethodDef {
+            ml_meth: ffi::PyMethodDefPointer {
+                PyCFunctionFastWithKeywords: function,
+            },
+            ..def
+        }));
+        // SAFETY: the thread is attached, both pointers are valid, `def`
+        // for the life of the process, and `function` has the convention
+        // that `ml_flags` states. The result is a new reference or null
+        // with an exception set.
+        let ours = unsafe {
+            Bound::from_owned_ptr_or_err(
+                match_type.py(),
+                ffi::PyDescr_NewMethod(match_type.as_type_ptr(), def),
+            )?
+        };
+        match_type.setattr(name, ours)?;
+        // Record the replacement only after the descriptor is installed:
+        // a failure above must leave a retry import able to install it.
+        // Import holds the type unexposed until this function finishes, so
+        // no call can enter the replacement before the lock is set. If a
+        // concurrent import won, the stored pointer is the same function.
+        let _ = pyo3.set(generated);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[pyclass]
+        struct TestType;
+
+        #[pymethods]
+        impl TestType {
+            #[pyo3(signature = (group = 0, /))]
+            fn start(&self, group: isize) -> isize {
+                group
+            }
+        }
+
+        #[test]
+        fn a_failed_replace_is_retried_on_the_next_import() {
+            Python::attach(|py| {
+                let ty = py.get_type::<TestType>();
+                let before = ty.getattr("start").expect("method");
+                let before_ptr = before.as_ptr();
+                let pyo3 = OnceLock::new();
+
+                FAIL_NEXT_REPLACE.store(true, Ordering::Relaxed);
+                assert!(replace(&ty, c"start", &pyo3, start).is_err());
+                assert!(pyo3.get().is_none(), "failed install was recorded");
+                let unchanged = ty.getattr("start").expect("method");
+                assert_eq!(unchanged.as_ptr(), before_ptr);
+
+                replace(&ty, c"start", &pyo3, start).expect("retry");
+                assert!(pyo3.get().is_some());
+                let replaced = ty.getattr("start").expect("method");
+                assert_ne!(replaced.as_ptr(), before_ptr);
+                assert_eq!(replaced.get_type_ptr(), &raw mut ffi::PyMethodDescr_Type);
+            });
+        }
     }
 }
 

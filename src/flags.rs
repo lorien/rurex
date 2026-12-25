@@ -1247,7 +1247,7 @@ fn name_display(py: Python<'_>, name: &str, bytes_mode: bool) -> String {
 }
 
 /// `name.isidentifier()` as the running interpreter defines it.
-fn is_identifier(py: Python<'_>, name: &str) -> bool {
+pub(crate) fn is_identifier(py: Python<'_>, name: &str) -> bool {
     PyString::new(py, name)
         .call_method0("isidentifier")
         .and_then(|v| v.is_truthy())

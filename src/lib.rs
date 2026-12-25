@@ -446,6 +446,8 @@ fn rurex(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Scanner>()?;
     m.add_class::<RegexSet>()?;
     m.add_class::<Match>()?;
+    #[cfg(not(feature = "abi3"))]
+    match_::offset_call::install(&m.py().get_type::<Match>())?;
     m.add_class::<FindIter>()?;
     // One class under both names, as in `re` 3.13+; its `__name__` follows
     // the running interpreter's `re` (see `error::pattern_error_type`).
