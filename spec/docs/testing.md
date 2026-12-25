@@ -54,6 +54,10 @@ feature, which the work-counting tests need (see "Work-counting tests").
   are the answers from before verbose members were spelled. Like the other
   oracle tests it needs the genuine stdlib `re`.
 
+When a test compares an error message with the running interpreter's
+`re`, run it on Python 3.10 as well before you push. The wording of `re`
+differs between versions, and CI runs 3.10.
+
 ### Work-counting tests
 
 Cost guards (a miss stops at the start position, a `pos` near the end of

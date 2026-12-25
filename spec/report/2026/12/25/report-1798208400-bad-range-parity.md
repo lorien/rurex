@@ -25,6 +25,8 @@
 - Tests in `tests/test_verbose_class_members.py` compare message, position,
   line and column with `re`. The final file on the old source gave
   `199 failed, 2021 passed`. On the change it gives `2220 passed`.
+- CI fix: Python 3.10 `re` quotes a non-ASCII byte raw, so there the `bytes`
+  test escapes `re`'s message first. 14 rows failed on 3.10 without this.
 - Review fixes. The first version returned the range the engine stopped
   at, and read a `bytes` class by characters. New rows failed on it first:
   17 for the first bad range, then 4 for `[z-é-ab-a]` and `[]-é-.b-a]` in

@@ -625,7 +625,11 @@ BYTES_BAD_RANGES = [
 @pytest.mark.parametrize("pattern", BYTES_BAD_RANGES)
 @pytest.mark.parametrize("flags", [0, X])
 def test_a_bad_range_in_bytes_has_the_message_and_position_of_re(pattern, flags):
-    assert error_of(rurex, pattern, flags) == error_of(stdre, pattern, flags)
+    msg, *where = error_of(stdre, pattern, flags)
+    if sys.version_info < (3, 11):
+        # 3.10 `re` quotes a non-ASCII byte raw. rurex escapes it, like later `re`.
+        msg = msg.encode("ascii", "backslashreplace").decode("ascii")
+    assert error_of(rurex, pattern, flags) == (msg, *where)
 
 
 @pytest.mark.parametrize("pattern", ["[xz-a]", "ab[^ -\\s]", b"[b-\\x20]"])
