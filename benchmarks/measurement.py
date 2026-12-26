@@ -14,6 +14,7 @@ The warm-up buffer is never the measured corpus, so the measured pass is
 still a cold pass over the real data.
 """
 
+import ctypes
 import hashlib
 import os
 import pathlib
@@ -112,8 +113,8 @@ def require_plain_build():
     """Exit when the installed rurex is the counting test build.
 
     The counters add work to every call, so no benchmark may time that
-    build. Every measured point picks its CPUs through
-    `pick_physical_cpus`, which calls this; `ab.py` runs those points.
+    build. Every measured point and every `ab.py` worker picks its CPUs
+    through `pick_physical_cpus`, which calls this.
     """
     if hasattr(rurex, "_counters"):
         sys.exit(
@@ -197,6 +198,33 @@ def governor(cpus):
         except OSError:
             pass
     return sorted(vals)
+
+
+class _RusageInfoV4(ctypes.Structure):
+    """`struct rusage_info_v4` of macOS `<sys/resource.h>`: the UUID and
+    then 64-bit counters, of which `ri_instructions` is the 30th."""
+
+    _fields_ = [
+        ("ri_uuid", ctypes.c_uint8 * 16),
+        ("before_instructions", ctypes.c_uint64 * 29),
+        ("ri_instructions", ctypes.c_uint64),
+        ("after_instructions", ctypes.c_uint64 * 5),
+    ]
+
+
+def instructions_retired():
+    """Instructions this process has retired on all its threads, or None
+    where the host does not report it to the process itself (only macOS
+    does; on Linux `ab.py` counts from outside with `perf`)."""
+    if sys.platform != "darwin":
+        return None
+    info = _RusageInfoV4()
+    libc = ctypes.CDLL(None, use_errno=True)
+    # Flavor 4 is RUSAGE_INFO_V4.
+    if libc.proc_pid_rusage(os.getpid(), 4, ctypes.byref(info)) != 0:
+        errno = ctypes.get_errno()
+        raise OSError(errno, f"proc_pid_rusage: {os.strerror(errno)}")
+    return info.ri_instructions
 
 
 def loadavg():

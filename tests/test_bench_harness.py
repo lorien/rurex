@@ -7,10 +7,16 @@ kinds are the ones the page claims, that rows differ only in encoding,
 and that the regime list and the tests agree.
 """
 
+import contextlib
+import ctypes
 import itertools
 import json
+import os
 import pathlib
+import random
+import signal
 import sys
+import time
 
 import pytest
 
@@ -217,8 +223,10 @@ SYNTHETIC_FORMS = (
 def test_synthetic_is_registered_as_one_form_per_scenario():
     import ab
     import synthetic
+    import worker
 
-    assert ab.SCRIPTS["synthetic"].name == "synthetic.py"
+    assert worker.MODULES["synthetic"] == "synthetic"
+    assert set(worker.MODULES) == set(ab.FORMS_DEFAULTS)
     assert tuple(synthetic.FORMS) == SYNTHETIC_FORMS
 
 
@@ -243,8 +251,9 @@ SMALL_CALL_ROWS = (
 def test_small_call_is_registered_as_one_row_per_scenario():
     import ab
     import small_call
+    import worker
 
-    assert ab.SCRIPTS["small_call"].name == "small_call.py"
+    assert worker.MODULES["small_call"] == "small_call"
     assert small_call.FORM_NAMES == SMALL_CALL_ROWS
     assert ab.FORMS_DEFAULTS["small_call"] == ",".join(SMALL_CALL_ROWS)
 
@@ -262,45 +271,66 @@ def test_small_call_checksums_distinguish_result_kinds():
     assert small_call.result_check(7) == {"kind": "count", "n": 7}
 
 
-def test_small_call_point_payload_matches_the_driver_contract(monkeypatch):
+@pytest.mark.parametrize("row, check", [
+    ("search-ascii", {"kind": "match", "span": [0, 5]}),
+    ("is-match-nonascii", {"kind": "bool", "value": True}),
+    ("window-match", {"kind": "match", "span": [900_000, 900_003]}),
+    ("window-miss", {"kind": "miss"}),
+])
+def test_a_small_call_workload_makes_the_calls_it_reports(
+        monkeypatch, row, check):
     import small_call
 
-    monkeypatch.setattr(small_call, "best_ns", lambda *args: 123.0)
-    payload = small_call.point_payload("search-ascii", calls=10, repeat=3)
-    assert payload["wall_s"] == pytest.approx(123e-9)
-    assert payload["check"] == {"kind": "match", "span": [0, 5]}
-    assert payload["measurement"]["calls"] == 30
-    assert payload["measurement"]["iterations"] == 3
-
+    made = []
     monkeypatch.setattr(
-        small_call, "_best_lexer", lambda *args: (12.5, 1234)
-    )
-    payload = small_call.point_payload(
-        "lexer-ascii-200k", calls=10, repeat=4
-    )
-    assert payload["wall_s"] == pytest.approx(0.0125)
-    assert payload["check"] == {"kind": "count", "n": 1234}
-    assert payload["measurement"]["calls"] == 4
+        small_call, "run_calls",
+        lambda function, arguments, calls: made.append(calls))
+    work = small_call.workload(row)
+    state = work.prepare(0, 1)
+    work.run(state, 3)
+    assert made == [3 * work.calls]
+    assert work.check(state) == check
+
+
+@pytest.mark.parametrize("row", ["lexer-200k", "lexer-ascii-200k"])
+def test_a_small_call_lexer_workload_lexes_a_new_string_per_iteration(
+        monkeypatch, row):
+    import small_call
+
+    lexed = []  # keeps the strings alive, so that no address is reused
+
+    def lex(match, text):
+        lexed.append(text)
+        return 11
+
+    monkeypatch.setattr(small_call, "lex", lex)
+    work = small_call.workload(row)
+    text = work.prepare(0, 1)
+    work.run(text, 3)
+    assert work.calls == 1
+    assert lexed == [text] * 3
+    assert len({id(t) for t in [text, *lexed]}) == 4
+    assert work.check(text) == {"kind": "count", "n": 11}
 
 
 def test_small_call_bench_defaults_to_one_thread(monkeypatch, tmp_path):
     import ab
 
-    seen = []
-
-    def fake_run_point(*args, **kwargs):
-        seen.append(args[2])
-        return {"wall_s": 1.0, "check": None, "instructions": 1}
-
-    monkeypatch.setattr(ab, "run_point", fake_run_point)
-    monkeypatch.setattr(ab, "perf_required", lambda: None)
+    monkeypatch.setattr(ab, "Side", fake_side(lambda directory: {}))
     out = tmp_path / "small.json"
     monkeypatch.setattr(sys, "argv", [
         "ab.py", "--bench", "small_call", "--forms", "search-ascii",
-        "--samples", "1", "--warmup", "0", "--aa", "--json", str(out),
+        "--samples", "2", "--warmup", "0", "--aa", "--json", str(out),
     ])
     ab.main()
-    assert seen == [1, 1]
+    payload = json.loads(out.read_text())
+    assert [row["threads"] for row in payload["results"]] == [1]
+
+
+def test_the_driver_refuses_a_threaded_small_call_run(monkeypatch, capsys):
+    err = refused(monkeypatch, capsys,
+                  ["--bench", "small_call", "--threads", "1,4"])
+    assert "single-threaded" in err
 
 
 @pytest.mark.parametrize("name", SYNTHETIC_FORMS)
@@ -565,22 +595,49 @@ def test_an_installable_directory_without_an_extension_is_not_fingerprinted(tmp_
     assert ab.extension_fingerprint(str(tmp_path)) is None
 
 
-def run_driver(monkeypatch, tmp_path, point_checks, extra_argv=(), point=None):
-    """Drive `ab.main()` with the child process stubbed out."""
+def fake_side(point, log=None):
+    """An `ab.Side` with no process behind it: `point(directory)` gives the
+    fields a burst of that side replies with, and `log` receives what each
+    worker was asked, in order."""
+    log = [] if log is None else log
+    count = itertools.count()
+
+    class FakeSide:
+        def __init__(self, args, nthreads, form, directory, warmup):
+            self.directory = directory
+            self.n = next(count)
+            log.append(("start", self.n, directory, warmup))
+
+        def wait_ready(self):
+            log.append(("ready", self.n))
+            return {"extension": {"directory": self.directory}}
+
+        def calibrate(self, target_s):
+            log.append(("calibrate", self.n))
+            return 7 + self.n
+
+        def burst(self, iterations, warmup_s):
+            log.append(("burst", self.n, iterations))
+            return {"wall_s": 1.0, "calls": None, "check": None,
+                    "rejected": None, **point(self.directory)}
+
+        def close(self):
+            log.append(("close", self.n))
+
+    return FakeSide
+
+
+def run_driver(monkeypatch, tmp_path, point_checks, extra_argv=()):
+    """Drive `ab.main()` with the workers stubbed out."""
     import ab
 
-    def fake_run_point(python, bench, nthreads, form, directory, warmup,
-                       instructions=False, iterations=None):
-        data = {"wall_s": 1.0 if directory.endswith("a") else 0.9,
-                "check": point_checks(directory)}
-        if instructions:
-            data["instructions"] = (10_000 if directory.endswith("a")
-                                    else 9_000)
-        if point is not None:
-            data.update(point(directory, form, nthreads))
-        return data
+    def point(directory):
+        first = directory.endswith("a")
+        return {"wall_s": 1.0 if first else 0.9,
+                "check": point_checks(directory),
+                "instructions": 10_000 if first else 9_000}
 
-    monkeypatch.setattr(ab, "run_point", fake_run_point)
+    monkeypatch.setattr(ab, "Side", fake_side(point))
     # `main()` still preflights the host for `perf`; this test feeds counts.
     monkeypatch.setattr(ab, "perf_required", lambda: None)
     out = tmp_path / "ab.json"
@@ -606,6 +663,30 @@ def test_the_instruction_ratio_is_reported_next_to_the_wall_ratio(monkeypatch, t
     assert row["candidate_instructions"] == [9_000, 9_000]
     assert row["instructions_ratio_median"] == pytest.approx(-0.1)
     assert "ins=-10.00%" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("base, cand, shown", [
+    (1.5, 1.25, "base=1.500s cand=1.250s"),
+    (0.0131, 0.0129, "base=13.100ms cand=12.900ms"),
+    (6.5e-6, 6.25e-6, "base=6.500µs cand=6.250µs"),
+    (108.6e-9, 104.2e-9, "base=108.600ns cand=104.200ns"),
+    # One unit per row, the one the faster side needs.
+    (1.002e-6, 998e-9, "base=1002.000ns cand=998.000ns"),
+])
+def test_a_row_prints_both_times_in_a_unit_that_shows_them(
+        monkeypatch, capsys, base, cand, shown):
+    import ab
+
+    monkeypatch.setattr(ab, "Side", fake_side(
+        lambda directory: {"wall_s": base if directory == "a" else cand}))
+    monkeypatch.setattr(ab, "bootstrap_ci", lambda ratios: (0.0, 0.0))
+    monkeypatch.setattr(sys, "argv", [
+        "ab.py", "--bench", "synthetic", "--forms", "literal-str",
+        "--threads", "1", "--samples", "1", "--max-samples", "1",
+        "--baseline", "a", "--candidate", "b",
+    ])
+    ab.main()
+    assert shown in capsys.readouterr().out
 
 
 def test_a_layout_floor_runs_the_same_matrix_and_labels_its_rows(monkeypatch, tmp_path, capsys):
@@ -662,6 +743,300 @@ def test_the_driver_refuses_instructions_without_perf(monkeypatch, capsys):
                         lambda: "--instructions needs `perf` on PATH")
     err = refused(monkeypatch, capsys, ["--instructions"])
     assert "--instructions needs `perf`" in err
+
+
+@pytest.mark.parametrize("argv", [
+    ["--samples", "0"],
+    ["--samples", "9", "--max-samples", "8"],
+], ids=["no-pairs", "cap-below-minimum"])
+def test_the_driver_refuses_a_pair_range_that_cannot_be_met(
+        monkeypatch, capsys, argv):
+    assert "--max-samples" in refused(monkeypatch, capsys, argv)
+
+
+# --- pairing and the stopping rule ------------------------------------
+
+def test_each_pair_runs_both_sides_once_in_a_random_order():
+    import ab
+
+    asked = []
+
+    def burst(side):
+        asked.append(side)
+        return {"side": side, "n": len(asked), "rejected": None}
+
+    pairs = list(itertools.islice(ab.paired_bursts(
+        lambda: contextlib.nullcontext(burst), random.Random(1), retries=0),
+        16))
+    orders = [tuple(asked[i:i + 2]) for i in range(0, len(asked), 2)]
+    assert set(orders) == {("baseline", "candidate"),
+                           ("candidate", "baseline")}
+    for i, pair in enumerate(pairs):
+        # A pair holds the two bursts that ran next to each other, each
+        # under its own side whatever the order was.
+        assert {pair["baseline"]["n"], pair["candidate"]["n"]} == {
+            2 * i + 1, 2 * i + 2}
+        assert pair["baseline"]["side"] == "baseline"
+        assert pair["candidate"]["side"] == "candidate"
+
+
+@pytest.mark.parametrize("bad_bursts, outcome", [
+    ((), "kept"),
+    ((1,), "kept"),
+    ((1, 3), "kept"),
+    ((1, 3, 5), "abort"),
+], ids=["none", "one", "up-to-the-retries", "too-many"])
+def test_a_pair_with_a_rejected_burst_is_measured_again(bad_bursts, outcome):
+    import ab
+
+    count = itertools.count(1)
+
+    def burst(side):
+        n = next(count)
+        return {"n": n, "rejected": "load" if n in bad_bursts else None}
+
+    bursts = ab.paired_bursts(
+        lambda: contextlib.nullcontext(burst), random.Random(0), retries=2)
+    if outcome == "abort":
+        with pytest.raises(SystemExit, match="rejected after 3 attempts"):
+            next(bursts)
+        return
+    pair = next(bursts)
+    first = 2 * len(bad_bursts) + 1
+    assert {pair["baseline"]["n"], pair["candidate"]["n"]} == {
+        first, first + 1}
+
+
+def test_every_pair_starts_new_workers_and_the_row_keeps_one_count(
+        monkeypatch, tmp_path):
+    import ab
+
+    log = []
+    monkeypatch.setattr(ab, "Side", fake_side(lambda directory: {}, log))
+    monkeypatch.setattr(sys, "argv", [
+        "ab.py", "--bench", "synthetic", "--forms", "literal-str",
+        "--threads", "1", "--samples", "3", "--max-samples", "3",
+        "--baseline", "a", "--candidate", "b",
+    ])
+    ab.main()
+
+    def entries(kind):
+        return [entry[1:] for entry in log if entry[0] == kind]
+
+    # Three pairs, two new workers each; only the first two warm up.
+    assert [(n, directory, warmup) for n, directory, warmup in
+            entries("start")] == [
+        (0, "a", 1.0), (1, "b", 1.0), (2, "a", 0), (3, "b", 0),
+        (4, "a", 0), (5, "b", 0)]
+    # Both of the first pair calibrate and every burst runs the baseline's
+    # count, seven here.
+    assert entries("calibrate") == [(0,), (1,)]
+    assert sorted(entries("burst")) == [(n, 7) for n in range(6)]
+    # The first workers load one after the other, those of a later pair
+    # together, and a pair is gone before the next one starts.
+    for first, loading in ((0, ["start", "ready", "start", "ready"]),
+                           (2, ["start", "start", "ready", "ready"]),
+                           (4, ["start", "start", "ready", "ready"])):
+        steps = [entry for entry in log if entry[1] in (first, first + 1)]
+        assert [entry[0] for entry in steps[:4]] == loading
+        assert [entry[:2] for entry in steps[-2:]] == [
+            ("close", first), ("close", first + 1)]
+    assert log.index(("close", 1)) < log.index(("start", 2, "a", 0))
+
+
+def noisy(seed, spread):
+    rng = random.Random(seed)
+    return lambda i: rng.uniform(-spread, spread)
+
+
+@pytest.mark.parametrize("stream, minimum, stops_at, reason", [
+    # Tight from the start: the minimum is still respected.
+    (lambda i: 0.001, 8, 8, "ci"),
+    (noisy(1, 0.001), 8, 8, "ci"),
+    (noisy(1, 0.001), 12, 12, "ci"),
+    # Too noisy for a 0.5% interval at any count.
+    (noisy(2, 0.2), 8, 30, "cap"),
+    # A minimum equal to the cap fixes the count.
+    (noisy(2, 0.2), 30, 30, "cap"),
+], ids=["constant", "tight", "higher-minimum", "noisy", "fixed-count"])
+def test_pairs_are_taken_until_the_interval_is_narrow_or_the_cap(
+        stream, minimum, stops_at, reason):
+    import ab
+
+    ratios = []
+    stopped = None
+    while stopped is None:
+        ratios.append(stream(len(ratios)))
+        stopped = ab.stop_reason(ratios, minimum, 30, 0.005)
+    assert (len(ratios), stopped) == (stops_at, reason)
+
+
+def test_one_pair_has_no_interval_to_stop_on():
+    import ab
+
+    assert ab.stop_reason([0.0], 1, 30, 0.005) is None
+    assert ab.stop_reason([0.0, 0.0], 1, 30, 0.005) == "ci"
+
+
+# --- the worker process -----------------------------------------------
+
+@pytest.fixture
+def tiny_corpus(tmp_path, monkeypatch):
+    """A two-post Telegram corpus, so that a corpus burst costs nothing."""
+    path = tmp_path / "posts.jsonl"
+    path.write_text('{"text": "hi @someuser"}\n{"text": "привет @other"}\n')
+    monkeypatch.setenv("RUREX_TG_DATA", str(path))
+
+
+@pytest.mark.skipif(hasattr(rurex, "_counters"),
+                    reason="a worker refuses to time the counting build")
+@pytest.mark.parametrize("bench, form, calls, check_kind", [
+    ("synthetic", "literal-str", 1, "str"),
+    ("synthetic", "rotating-32", 32, "many"),
+    ("telegram", "str", None, None),
+], ids=["one-call", "rotation", "corpus"])
+def test_a_worker_serves_bursts_until_its_input_ends(
+        tiny_corpus, monkeypatch, bench, form, calls, check_kind):
+    import ab
+
+    # One thread's share of a loaded test run must not read as a stolen core.
+    monkeypatch.setenv("RUREX_MIN_EFFICIENCY", "0")
+    worker = ab.Worker(sys.executable, bench, 2, form, "", warmup=0)
+    try:
+        ready = worker.wait_ready()
+        assert ready["ready"] is True
+        assert ready["extension"]["sha256"]
+        counted = worker.request(cmd="calibrate", target_s=0.001)
+        if calls is None:
+            assert counted == {"iterations": None}
+        else:
+            assert counted["iterations"] >= 1
+        replies = [
+            worker.request(cmd="burst", iterations=3, warmup_s=0)
+            for _ in range(2)
+        ]
+    finally:
+        worker.close()
+    assert worker.process.returncode == 0
+    for reply in replies:
+        assert reply["wall_s"] > 0
+        assert reply["rejected"] is None
+        # Two threads, three iterations each.
+        assert reply["calls"] == (None if calls is None else 2 * 3 * calls)
+        if check_kind is None:
+            assert reply["check"] is None
+        else:
+            assert reply["check"]["kind"] == check_kind
+        if sys.platform == "darwin":
+            assert reply["instructions"] > 0
+        else:
+            assert reply["instructions"] is None
+    assert replies[0]["check"] == replies[1]["check"]
+
+
+@pytest.mark.skipif(hasattr(rurex, "_counters"),
+                    reason="a worker refuses to time the counting build")
+def test_a_worker_that_cannot_build_its_form_ends_the_run():
+    import ab
+
+    worker = ab.Worker(
+        sys.executable, "synthetic", 1, "no-such-form", "", warmup=0)
+    try:
+        with pytest.raises(SystemExit, match="worker exited"):
+            worker.wait_ready()
+    finally:
+        worker.close()
+
+
+@pytest.mark.skipif(hasattr(rurex, "_counters"),
+                    reason="a worker refuses to time the counting build")
+def test_an_interrupt_in_the_middle_of_a_burst_ends_the_worker(monkeypatch):
+    """Ctrl-C reaches the worker while its main thread waits for the
+    measuring threads. A worker that stays leaves the driver waiting for it
+    with the core lock held."""
+    import ab
+
+    monkeypatch.setenv("RUREX_MIN_EFFICIENCY", "0")
+    # A shell that runs the tests in the background ignores SIGINT, and a
+    # child inherits that; a handled signal is reset to the default.
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        worker = ab.Worker(
+            sys.executable, "synthetic", 2, "literal-str", "", warmup=0)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    try:
+        worker.wait_ready()
+        count = worker.request(cmd="calibrate", target_s=0.05)["iterations"]
+        # A burst of about three seconds, interrupted well inside it.
+        worker.process.stdin.write(json.dumps(
+            {"cmd": "burst", "iterations": 60 * count, "warmup_s": 0}) + "\n")
+        worker.process.stdin.flush()
+        time.sleep(0.5)
+        worker.process.send_signal(signal.SIGINT)
+        assert worker.process.wait(timeout=20) != 0
+    finally:
+        worker.process.kill()
+        worker.close()
+
+
+def test_closing_a_worker_that_does_not_end_kills_it(monkeypatch):
+    import ab
+
+    monkeypatch.setattr(ab, "CLOSE_TIMEOUT_S", 0.2, raising=False)
+    # A stand-in that never reads its input, in place of a stuck worker.
+    worker = ab.Worker(
+        sys.executable, "synthetic", 1, "literal-str", "", warmup=0,
+        wrapper=("sh", "-c", "exec sleep 8"))
+    worker.close()
+    assert worker.process.returncode == -signal.SIGKILL
+
+
+@pytest.mark.skipif(hasattr(rurex, "_counters"),
+                    reason="a worker refuses to time the counting build")
+def test_off_macos_a_counted_worker_runs_under_perf(
+        monkeypatch, tmp_path):
+    """The Linux path, with a stand-in `perf` that writes a fixed count."""
+    import argparse
+
+    import ab
+
+    perf = tmp_path / "perf"
+    # perf stat -x, -e instructions -o OUT COMMAND...
+    perf.write_text('#!/bin/sh\necho "1234,,instructions,," > "$6"\n'
+                    'shift 6\nexec "$@"\n')
+    perf.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("RUREX_MIN_EFFICIENCY", "0")
+    monkeypatch.setattr(sys, "platform", "linux")
+    args = argparse.Namespace(python=sys.executable, bench="synthetic",
+                              instructions=True, warmup=1.0)
+    side = ab.Side(args, 1, "literal-str", "", 1.0)
+    try:
+        assert side.wait_ready()["extension"]["sha256"]
+        reply = side.burst(2, 0.05)
+    finally:
+        side.close()
+    assert (reply["instructions"], reply["calls"]) == (1234, 2)
+    assert side.worker.process.returncode == 0
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS struct")
+def test_the_instruction_field_sits_where_the_sdk_puts_it():
+    """`<sys/resource.h>`: after the 16-byte UUID `ri_instructions` is the
+    30th of the 35 64-bit counters of `rusage_info_v4`. One further is
+    `ri_cycles`, which also grows with the work."""
+    layout = measurement._RusageInfoV4
+    assert layout.ri_instructions.offset == 16 + 29 * 8
+    assert ctypes.sizeof(layout) == 16 + 35 * 8
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS counter")
+def test_the_instruction_counter_grows_with_the_work():
+    before = measurement.instructions_retired()
+    for _ in range(100_000):
+        pass
+    assert measurement.instructions_retired() - before > 100_000
 
 
 # --- stored layout floors (issue #10) ---------------------------------
@@ -758,8 +1133,8 @@ def test_a_delta_inside_the_stored_floor_is_called_out(monkeypatch, tmp_path, ca
     write_floors(floors_path, [{"host": ab_host(), "bench": "synthetic",
                                 "form": "literal-str", "threads": 1,
                                 "floor_pct": -4.65, "measured": "2026-12-08"}])
-    monkeypatch.setattr(ab, "run_point", lambda *a, **k: {
-        "wall_s": 1.0, "check": {"kind": "str"}})
+    monkeypatch.setattr(ab, "Side", fake_side(
+        lambda directory: {"check": {"kind": "str"}}))
     monkeypatch.setattr(sys, "argv", [
         "ab.py", "--bench", "synthetic", "--forms", "literal-str",
         "--threads", "1", "--samples", "1", "--baseline", "a",
@@ -787,8 +1162,8 @@ def test_require_floor_refuses_an_unbounded_run(monkeypatch, tmp_path):
     ])
     import ab
 
-    monkeypatch.setattr(ab, "run_point", lambda *a, **k: {
-        "wall_s": 1.0, "check": {"kind": "str"}})
+    monkeypatch.setattr(ab, "Side", fake_side(
+        lambda directory: {"check": {"kind": "str"}}))
     with pytest.raises(SystemExit, match="no layout floor for literal-str/1t"):
         ab.main()
 

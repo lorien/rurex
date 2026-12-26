@@ -199,7 +199,8 @@ points, and the minimum worker CPU / wall for free-threaded points.
 Points below `RUREX_MIN_EFFICIENCY` (default 0.90) or above
 `RUREX_MAX_LOAD` are rejected and retried up to `RUREX_RETRIES`
 (default 2). Repeated failure aborts instead of publishing a
-contaminated number.
+contaminated number. In the paired runner below, the thing rejected and
+retried is a pair of bursts (`ab.py:paired_bursts`).
 
 Non-Python runners use the same lease through the wrapper:
 
@@ -209,13 +210,38 @@ For A/B work use the paired runner rather than two separate benchmark
 runs:
 
     python benchmarks/ab.py --bench homepage --threads 1,4 \
-        --forms str,bytes --samples 6 \
+        --forms str,bytes \
         --baseline var/baseline-so --candidate var/candidate-so
 
-`--aa` runs the same extension on both sides to calibrate the noise
-floor. The runner alternates order, reports the median paired ratio and
-a bootstrap confidence interval, and uses the same affinity/warm-up
-protocol as the benchmark.
+A pair is one timed burst of each side, in random order
+(`ab.py:paired_bursts`), each in a new worker process
+(`benchmarks/worker.py`, `ab.py:measure_cell`). A process keeps a timing
+offset of its own, which pairs taken from the same two processes cannot
+average out, so their interval would be too narrow. A pair's two workers
+load the bench and then run their bursts one at a time, asked and answered
+with one JSON line each on standard input and output. A row's first two
+workers start one after the other, so that only one builds a missing corpus
+cache, and warm up for `--warmup` seconds (1); the workers of a later pair
+start together and load in parallel. Every burst follows a short warm-up
+(`--burst-warmup`, 50 ms).
+
+- A `synthetic` or `small_call` burst repeats the form's calls for at least `--burst`
+  seconds (0.25). The row's first two workers calibrate, and every burst of
+  the row then runs the baseline's iteration count, so all do identical
+  work.
+- A corpus burst is one pass over the corpus, in a process that has not
+  read it before (`telegram.py:workload`, `frontend_html.py:workload`).
+
+The runner reports the median paired ratio and a bootstrap 95% confidence
+interval. It takes at least `--samples` pairs (8) and stops as soon as the
+half-width of the interval, (high - low) / 2, is at most `--ci` percent
+(0.5), or at `--max-samples` pairs (30, or `--samples` if that is larger)
+(`ab.py:stop_reason`). An asymmetric interval can therefore reach further
+than `--ci` from the median on one side. Stopping when the interval looks
+narrow also makes the reported 95% interval cover somewhat less than 95%. A
+row marked `(cap)` stopped at the maximum, with a half-width above `--ci`.
+`--max-samples` equal to `--samples` fixes the count. `--aa` runs the same
+extension on both sides to calibrate the noise floor.
 
 `--bench telegram` also takes `--op findall|split|sub|subn` and
 `--pattern REGEX` (default: findall with the published `@username`
@@ -231,7 +257,7 @@ and a group-reference `sub`, a zero-width pattern, a non-ASCII haystack,
 a document whose result has to be restored from a lone surrogate, a
 cold UCS-to-UTF-8 transcode probe, and a windowed search:
 
-    python benchmarks/ab.py --bench synthetic --threads 1 --samples 6 \
+    python benchmarks/ab.py --bench synthetic --threads 1 \
         --forms literal-str,group-str --baseline A --candidate B
 
 `--forms` names one scenario per form (`synthetic.py` lists them; the
@@ -261,10 +287,10 @@ they are the ones to run with `--threads 1,4,8`. Two more
 document that has 2,100 of them in its first 4,200 bytes and none in the next
 8 MiB, then stop: they time what a caller that stops early pays for the
 look-ahead, which must not scan the suffix.
-A point reports a `check` field — a checksum of its result — and
+A burst reports a `check` field — a checksum of its result — and
 the driver aborts when the two sides disagree, because a build that
 produces the wrong result, or skips the work, would otherwise read as a
-speedup; points without a checksum (the corpus modules) are not compared.
+speedup; bursts without a checksum (the corpus modules) are not compared.
 `synthetic.py` publishes nothing: its numbers are review evidence, not a
 page.
 
@@ -286,11 +312,11 @@ running the rows across a Python-version matrix:
 
     python benchmarks/ab.py --bench small_call --threads 1 \
         --baseline var/baseline-so --candidate var/candidate-so \
-        --samples 6 --instructions
+        --instructions
 
 `small_call` is single-threaded, so its default `--threads` is `1`; the
-other benches default to `1,4`. On Linux, use `perf stat -e instructions`
-or `ab.py --instructions` in place of `/usr/bin/time -l`.
+other benches default to `1,4`. Without the driver on Linux, use
+`perf stat -e instructions` in place of `/usr/bin/time -l`.
 
 Two floors bound different things, and a row below the second is not a
 result. `--aa` repeats one extension, so it bounds the sampling noise of a
@@ -307,16 +333,20 @@ is byte-identical to the baseline (that would measure nothing but sampling
 noise). On a per-call row that costs microseconds, the layout floor is
 several percent.
 
-`--instructions` adds the layout-insensitive check: each child runs under
-`perf stat -e instructions`, with a fixed iteration count
-(`--iterations` for `synthetic.py`; `small_call.py` uses its own
-`--repeat` and `--calls` defaults) and the CPU warm-up off, so the total
-measures the work rather than the calibration or the frequency ramp, and
-the row prints the instruction ratio beside the wall ratio. Instructions
-do not move with layout, so they are what separates "does less work"
-from "lands in a better place". It needs `perf` (Linux); the ratio is
-per call for a module that reports its call count, and per pass for the
-corpus runs.
+`--instructions` adds the layout-insensitive check: it counts instructions
+retired at a fixed iteration count (`--iterations`, 50), the row prints
+the instruction ratio beside the wall ratio, and the stopping rule reads
+the instruction ratio. Instructions do not move with layout, so they are
+what separates "does less work" from "lands in a better place". The ratio
+is per call for `synthetic` and `small_call` and per pass for the corpus
+runs. Where the count comes from depends on the host:
+
+- macOS: the worker reads its own `proc_pid_rusage` counter just outside
+  its burst's timed window (`measurement.py:instructions_retired`), so
+  start-up, warm-up and preparation are not in it.
+- Linux: the worker runs under `perf stat -e instructions`, with no
+  warm-up (`ab.py:Side`), so the count is the whole process, start-up
+  included, and a ratio is diluted by it. It needs `perf`.
 
 A new SIMD helper is confirmed the same way: build it and a build without
 it, and compare instruction counts on the benchmark host. A missing

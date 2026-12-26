@@ -88,6 +88,15 @@ subclass tests again under it.
 legacy `str` that was never readied (`Stored::Unknown`); it exists only on
 CPython 3.10 and 3.11, so the test skips elsewhere.
 
+### Benchmark harness tests
+
+`tests/test_bench_harness.py` tests the pairing, the worker lifecycle and
+the stopping rule of `benchmarks/ab.py` with stand-ins, and drives real
+`benchmarks/worker.py` processes through their protocol, with no timing
+assertion. The tests that start a worker skip under the `counters` build,
+which a worker refuses to time, so in `make test-all` they run in the last
+pass, on the plain release build.
+
 ## Final checks (per session, before committing)
 
 1. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`

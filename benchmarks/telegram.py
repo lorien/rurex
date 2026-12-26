@@ -39,6 +39,7 @@ import time
 
 import corelock
 import measurement
+import worker
 
 HERE = pathlib.Path(__file__).parent
 RESULTS = HERE / "telegram_results.json"
@@ -240,6 +241,33 @@ def single_point(nthreads, engine, form):
         "loadavg_after": env_after["loadavg"],
     })
     return max(walls), sum(counts), info
+
+
+def workload(form):
+    """The `worker.Workload` of one input form: one pass over the corpus,
+    split between the threads."""
+    limit = int(os.environ.get("RUREX_TG_LIMIT", "0")) or None
+    raw = [t.encode("utf-8", "surrogatepass")
+           for t in load_texts(resolve_data(), limit)]
+    rx = make_rx("rurex", form)
+    op = active_op()
+
+    def prepare(index, nthreads):
+        size = (len(raw) + nthreads - 1) // nthreads
+        part = raw[index * size:(index + 1) * size]
+        if form == "str":
+            # New objects for every burst: a str that was scanned before
+            # keeps its UTF-8 form, and the pass would no longer be cold.
+            part = [b.decode("utf-8", "surrogatepass") for b in part]
+        return part
+
+    return worker.Workload(
+        prepare=prepare,
+        run=lambda part, iterations: scan(rx, part, op, form),
+        calls=None,
+        check=None,
+        clock=time.thread_time,
+    )
 
 
 def corpus_stats():

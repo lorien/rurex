@@ -10,9 +10,9 @@ template, a zero-width pattern, a result string that has to be restored
 from a lone surrogate) actually show up.
 
     python benchmarks/ab.py --bench synthetic --forms literal-str \
-        --threads 1 --samples 6 --baseline A --candidate B
+        --threads 1 --samples 8 --baseline A --candidate B
 
-    python benchmarks/synthetic.py --point RE NTHREADS FORM OUT.json  # child
+`ab.py` runs `workload(form)` in its workers; see `worker.py`.
 
 Documents come from `suite.script_text`/`regime_text`, so every form
 holds the same number of characters and the same number of marker
@@ -21,7 +21,7 @@ storage kind, never in the input size.
 
 Two properties the driver relies on:
 
-- `check` — every point reports a checksum of its result, so `ab.py` can
+- `check` — every burst reports a checksum of its result, so `ab.py` can
   abort when the two sides did different work (a build that skips work
   would otherwise read as a speedup).
 - `rotating-32`, `bytes-like-match` and `split-str` time a rotation over
@@ -29,7 +29,7 @@ Two properties the driver relies on:
   split of a large document: the shapes the engine-cache,
   buffer-borrowing and per-piece cache-handoff changes are measured on.
 
-- `cold-ucs4` and `mapped-sub` hand every round `COLD_STRINGS` new
+- `cold-ucs4` and `mapped-sub` hand every burst `COLD_STRINGS` new
   documents and time a rotation over them, so a call never reads the
   object the previous call read. CPython caches the UTF-8 form per `str`
   object, and rurex fills that cache when one thread reads a string
@@ -43,22 +43,15 @@ Two properties the driver relies on:
 
 import hashlib
 import json
-import os
-import pathlib
-import statistics
-import sys
-import threading
 import time
 from typing import NamedTuple
 
-import corelock
 import measurement
 import suite
+import worker
 
 DOC_CHARS = 256 * 1024
 MARKER = "@user"
-ROUNDS = 5
-TARGET_S = 0.25
 # Documents a cold round rotates over. At least 2: a string read twice in
 # a row has its UTF-8 cache filled.
 COLD_STRINGS = 36
@@ -351,161 +344,35 @@ def build(form):
     return builder, check
 
 
-def _one_round(builder, iterations):
-    """Seconds for `iterations` passes over one round's calls, the CPU
-    time spent on them, and the call count (raw values, one worker)."""
-    calls = builder()
-    t0 = time.perf_counter()
-    c0 = time.process_time()
+def round_check(form, calls):
+    """The checksum of one prepared round. A form that rotates over several
+    calls digests all of them; a fresh form's calls are copies of one, so
+    the first stands for all."""
+    if form.fresh or len(calls) == 1:
+        return result_check(calls[0].fn())
+    return digest_many([call.fn() for call in calls])
+
+
+def run_round(calls, iterations):
     for _ in range(iterations):
         for call in calls:
             call.fn()
-    return time.perf_counter() - t0, time.process_time() - c0, len(calls)
 
 
-def _calibrate(builder):
-    """Iterations that put one round just over `TARGET_S`.
-
-    `RUREX_ITERATIONS` fixes the count instead, which is what the A/B
-    driver needs to compare instruction counts between two builds: a
-    calibrated count differs per side, so the totals would measure the
-    calibration, not the work.
-    """
-    fixed = os.environ.get("RUREX_ITERATIONS")
-    if fixed:
-        return max(1, int(fixed)), len(builder())
-    n = 1
-    while True:
-        wall, _, calls = _one_round(builder, n)
-        if wall >= TARGET_S or n >= 1 << 16:
-            return max(n, 1), calls
-        n = max(2, min(1 << 16, n * max(2, int(TARGET_S / max(wall, 1e-9)))))
-
-
-def single_point(nthreads, engine, form):
-    """One timed point in THIS (fresh) process. Returns the seconds per
-    call, the CPU efficiency of the measured window, and the checksum."""
-    builder, check = build(form)
-    cpus, distinct = measurement.pick_physical_cpus(nthreads)
-    pinned = measurement.pin_process(cpus)
-    env_before = measurement.environment(cpus)
-    warm_s = measurement.warmup_seconds()
-    warm_buf = measurement.make_warmup_buffer() if warm_s > 0 else b""
-    iterations, calls = _calibrate(builder)
-    start = threading.Barrier(nthreads)
-    run = threading.Barrier(nthreads)
-    walls = [0.0] * nthreads
-    cpu_s = [0.0] * nthreads
-    worker_pinned = [False] * nthreads
-    pin_workers = not measurement.gil_enabled()
-
-    def work(i):
-        worker_pinned[i] = (
-            measurement.pin_current(cpus[i]) if pin_workers else pinned
-        )
-        start.wait()                            # all workers warm together
-        if warm_s > 0:
-            measurement.warm_up(warm_s, warm_buf)
-        run.wait()                              # all workers released
-        walls[i], cpu_s[i], _ = _one_round(builder, iterations)
-
-    threads = [threading.Thread(target=work, args=(i,)) for i in range(nthreads)]
-    for th in threads:
-        th.start()
-    for th in threads:
-        th.join()
-    env_after = measurement.environment(cpus)
-    eff, eff_kind = measurement.efficiency(cpu_s, walls)
-    info = measurement.warmup_summary(warm_s, distinct, cpus, pinned)
-    info.update({
-        "worker_affinity_pinned": worker_pinned,
-        "worker_pinning": "per-core" if pin_workers else "process",
-        "worker_wall_s": walls,
-        "worker_cpu_s": cpu_s,
-        "efficiency": eff,
-        "efficiency_kind": eff_kind,
-        "loadavg_before": env_before["loadavg"],
-        "loadavg_after": env_after["loadavg"],
-        "governor": env_before["governor"],
-        "frequency_before_khz": env_before["freq_khz"],
-        "frequency_after_khz": env_after["freq_khz"],
-        "iterations": iterations,
-        "calls": nthreads * iterations * calls,
-    })
-    return max(walls) / (iterations * calls), check, info
-
-
-def single_point_median(nthreads, engine, form):
-    """The point's per-call cost: median of `ROUNDS` rounds."""
-    per_call = []
-    for _ in range(ROUNDS):
-        wall, check, info = single_point(nthreads, engine, form)
-        per_call.append(wall)
-    info["rounds"] = ROUNDS
-    info["calls"] = info["calls"] * ROUNDS
-    return statistics.median(per_call), check, info
-
-
-def _child_main():
-    """`--point ENGINE NTHREADS FORM OUT.json`: run one point, exit."""
-    i = sys.argv.index("--point")
-    engine, nthreads, form_name, out = (
-        sys.argv[i + 1],
-        int(sys.argv[i + 2]),
-        sys.argv[i + 3],
-        sys.argv[i + 4],
-    )
-    if form_name not in FORMS:
+def workload(name):
+    """The `worker.Workload` of one form."""
+    if name not in FORMS:
         raise SystemExit(
-            f"unknown form {form_name!r}; forms: {', '.join(FORMS)}"
+            f"unknown form {name!r}; forms: {', '.join(FORMS)}"
         )
-    form = FORMS[form_name]
-    min_eff = measurement.min_efficiency()
-    max_load = measurement.max_load()
-    rejected = []
-    for attempt in range(measurement.retries() + 1):
-        wall_s, check, info = single_point_median(nthreads, engine, form)
-        ok, reason = measurement.quality_ok(info, min_eff, max_load)
-        if ok:
-            break
-        rejected.append({"reason": reason,
-                         "efficiency": info["efficiency"],
-                         "loadavg": info.get("loadavg_before")})
-        print(f"  rejected {engine} {form_name} threads={nthreads}: {reason}",
-              flush=True)
-    else:
-        raise SystemExit(
-            f"benchmark point rejected after {measurement.retries() + 1} "
-            f"attempts: {rejected[-1]['reason']}"
-        )
-    result = {
-        "engine": engine,
-        "threads": nthreads,
-        "form": form_name,
-        "wall_s": wall_s,
-        "unit": "s/call",
-        "check": check,
-        "measurement": info,
-        "attempts": attempt + 1,
-        "rejected": rejected,
-        "min_efficiency": min_eff,
-    }
-    pathlib.Path(out).write_text(json.dumps(result))
-    print(
-        f"  {engine:5} {form_name:14} threads={nthreads} "
-        f"{wall_s * 1e6:9.1f} us/call ({check.get('kind')}, "
-        f"eff={info['efficiency']:.2f})",
-        flush=True,
+    form = FORMS[name]
+    builder, _ = build(form)
+    return worker.Workload(
+        prepare=lambda index, nthreads: builder(),
+        run=run_round,
+        calls=len(builder()),
+        check=lambda calls: round_check(form, calls),
+        # Process time: threads that wait for the GIL are not stolen
+        # cores, so this asks whether the process kept a core busy.
+        clock=time.process_time,
     )
-
-
-def main():
-    if "--point" in sys.argv:
-        with corelock.CoreLock(command=sys.argv):
-            _child_main()
-        return
-    print(__doc__.strip())
-
-
-if __name__ == "__main__":
-    main()
