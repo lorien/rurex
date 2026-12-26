@@ -10,9 +10,11 @@
   Documentation Sync rule in `spec/skills/work.md`).
 - Non-obvious settled constraints are recorded as current rules in the
   affected topical document.
-- `spec/report/` files are immutable snapshots written when a task is
-  committed. Later work must not edit an existing report; new work adds a
-  new report and tracks follow-ups in GitHub issues.
+- `spec/report/` files are immutable once their PR is merged (or the task
+  is committed to `main`). Each PR adds one new report and may revise that
+  report while open so it describes the PR's final result; later work must
+  not edit a merged report, adds a new report for new work, and tracks
+  live follow-ups in GitHub issues.
 - Prose wraps at 80 columns; `tools/check_docs.py` enforces it, and
   `make check` and the CI `docs` job run that script. Exempt: fenced code,
   indented code blocks (a run of lines indented four or more columns that

@@ -64,7 +64,7 @@ a passing local run can still fail the docs job.
 -D warnings` (with and without the `counters` feature), `cargo test`,
 `make test-all`, and `tools/check_docs.py` (the wrap rule, links, the
 artifact count; see `conventions.md` and `skills/doc_sync.md`). The report
-gate needs the report to exist, so it is
+gate needs the new report to exist, so it is
 a separate target, `make docs-report`, run once the report is written.
 `make test-all` builds the counting test extension
 (`make build-test`), runs `pytest tests/` with `RUREX_REQUIRE_COUNTERS=1`,

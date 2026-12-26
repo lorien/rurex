@@ -5,14 +5,17 @@ how to change project environment, spec, tools, etc to help you build
 things more effectively. Save this suggestions into new file in
 `spec/report/<year>/<month>/<day>/` directory.
 
-A report is written only when a task's work is complete and committed. It
-documents the work and the suggestions directly. Blocked or unfinished
+A report is written when a task's work is complete and ready to commit.
+It documents the work and the suggestions directly. Blocked or unfinished
 work does not produce a report.
 
-Reports are immutable snapshots: once committed, a report records the work
-as it stood at that commit and must not be edited afterwards. Later fixes,
-status changes, and follow-up work belong in new reports or GitHub issues,
-not in an old report. Do not update old report files or their markers.
+Each PR or task adds one new report. While the PR is open, that report may
+be revised with the PR so its final version describes the whole result of
+the PR. Once the PR is merged (or the task is committed to `main`), the
+report is an immutable historical snapshot: later PRs and tasks must not
+edit it, including its markers. Later fixes, status changes, and
+follow-up work belong in new reports or GitHub issues, not in a merged
+report.
 
 Filename: `report-<epoch>-<slug>.md`, where `<slug>` is a short
 hyphenated identifier of the task.
@@ -33,7 +36,8 @@ The report opens with what was done, then the suggestions:
 - `### Future-task notes` — reminders for work that later tasks must do.
 - `### Tooling/process` — environment, toolchain, or workflow learnings.
 
-Item markers: `[open]` not yet addressed, `[acted]` already handled
-(append a one-line note), `[needs-decision]` requires an owner decision.
-In a report they record only the state at the time the report is written;
-they are historical notes and are never changed by later work.
+Item markers describe the work in the final report before merge: `[open]`
+not yet addressed, `[acted]` already handled in the PR (with a one-line
+note in the report), and `[needs-decision]` requires an owner decision.
+They are historical labels and are never changed after the report is
+merged.

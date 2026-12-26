@@ -101,7 +101,7 @@ CPython 3.10 and 3.11, so the test skips elsewhere.
    work-counting tests skip in that last run.
 4. `make docs-check` — the documentation checks: the 80-column wrap,
    relative links, and the artifact count in `dev.md`. Once the report
-   exists, `make docs-report` adds the gate that the change's report
+   exists, `make docs-report` adds the gate that the change's new report
    carries a `Docs checked` section (see `skills/doc_sync.md`). The
    tree-wide run is item 4, not `pytest`: the
    unit tests read no document contents (one of them lists the tracked

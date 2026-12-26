@@ -13,12 +13,14 @@ Checks, all on by default:
   blocks (a run of lines indented four or more columns that starts after a
   blank line), table rows, ATX headings, a link or image target, and a
   line with no space in its first 80 columns.
-  `spec/report/` is out of scope: reports quote archived task text.
+  `spec/report/` is out of scope: reports quote historical task text.
 - **links**: relative markdown links resolve.
 - **counts**: the artifact count in `spec/docs/dev.md` matches the release
   workflow's matrix rows plus its sdist jobs.
 - **report**, only with `--base`: a change that touches `spec/docs/` adds a
-  report whose `Docs checked` section records what was verified.
+  new report whose `Docs checked` section records what was verified, and
+  a change does not modify or delete a report already at the base
+  revision.
 
 Fences follow CommonMark: an opener is indented at most three spaces and
 carries three or more backticks or tildes (a backtick fence's info string
@@ -259,7 +261,7 @@ def _git_lines(args):
 
 
 def check_report(base):
-    """A change touching spec/docs/ must record what was checked."""
+    """A change must not edit existing reports and must document docs changes."""
     if not base:
         return []
     resolved = subprocess.run(
@@ -287,12 +289,20 @@ def check_report(base):
 def report_findings(changed, root, added):
     """Findings for a change list, given a tree to read reports from.
 
-    `added` is the subset of `changed` this change creates: editing an old
-    report must not satisfy a rule that asks for a report of this session.
-    A heading inside a fenced block is an example, not the section.
+    `added` is the subset of `changed` this change creates: a PR may revise
+    a report it adds, but a report already present at the base is
+    immutable and changing it is a finding. A heading inside a fenced
+    block is an example, not the section.
     """
+    findings = [
+        f"{name}: report changed; existing reports are immutable"
+        for name in sorted(changed)
+        if name.startswith("spec/report/")
+        and name.endswith(".md")
+        and name not in added
+    ]
     if not any(name.startswith("spec/docs/") for name in changed):
-        return []
+        return findings
     reports = [
         name
         for name in changed
@@ -302,11 +312,11 @@ def report_findings(changed, root, added):
         and (root / name).exists()
     ]
     if not reports:
-        return [
+        findings.append(
             "spec/docs/ changed, but the change adds no report under "
             "spec/report/: add one with a 'Docs checked' section (doc_sync.md)"
-        ]
-    findings = []
+        )
+        return findings
     for name in reports:
         text = without_fenced_code((root / name).read_text(encoding="utf-8"))
         if not DOCS_CHECKED.search(text):
