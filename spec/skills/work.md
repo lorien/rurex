@@ -12,14 +12,12 @@ After task is done do these action (in this very order):
 - perform final checks (see below)
 - verify the documentation sync (see `doc_sync.md`) and correct every stale
   claim in the same change
-- create new report file (see `report_tracking.md`), including its
-  `### Docs checked` section, then run `make docs-report`, which checks that
-  section against `BASE` (`make check` deliberately runs only the checks
-  that do not need the report)
-- reconcile report markers (see `report_tracking.md`): run
-  `rg -n '\[open\]|\[needs-decision\]' spec/report/` and mark `[acted]`
-  any item this work resolved, appending a one-line note; the reported set
-  must contain only items that are genuinely still open or undecided
+- create one new report file for this task or PR (see `report_tracking.md`),
+  including its `### Docs checked` section; while the PR is open this
+  report may be revised with the PR to describe its final result, but do
+  not edit reports from already merged tasks; then run `make docs-report`,
+  which checks that section against `BASE` (`make check` deliberately
+  runs only the checks that do not need the report)
 - make a new github commit, in commit message describe what you have done
 
 Do not do github commit and do not create report file if you have not worked

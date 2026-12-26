@@ -233,9 +233,32 @@ def test_report_findings_wants_a_new_report_not_an_edited_one(tmp_path):
     report.write_text("## Report on task: old\n\n### Docs checked\n\n- x\n")
     changed = ["spec/docs/api.md", "spec/report/2026/12/08/old.md"]
     assert check_docs.report_findings(changed, tmp_path, set()) == [
+        "spec/report/2026/12/08/old.md: report changed; existing reports are immutable",
         "spec/docs/ changed, but the change adds no report under "
-        "spec/report/: add one with a 'Docs checked' section (doc_sync.md)"
+        "spec/report/: add one with a 'Docs checked' section (doc_sync.md)",
     ]
+
+
+def test_report_findings_rejects_changing_a_report_when_docs_are_untouched(
+    tmp_path,
+):
+    report = tmp_path / "spec/report/2026/12/08/old.md"
+    report.parent.mkdir(parents=True)
+    report.write_text("## Report on task: old\n\n### Docs checked\n\n- x\n")
+    changed = ["spec/report/2026/12/08/old.md"]
+    assert check_docs.report_findings(changed, tmp_path, set()) == [
+        "spec/report/2026/12/08/old.md: report changed; existing reports are immutable"
+    ]
+
+
+def test_report_findings_allows_revising_a_report_added_by_the_same_change(
+    tmp_path,
+):
+    report = tmp_path / "spec/report/2026/12/08/new.md"
+    report.parent.mkdir(parents=True)
+    report.write_text("## Report on task: new\n\n### Docs checked\n\n- x\n")
+    changed = ["spec/docs/api.md", "spec/report/2026/12/08/new.md"]
+    assert check_docs.report_findings(changed, tmp_path, set(changed)) == []
 
 
 @pytest.mark.parametrize("fence", ["```", "~~~"])

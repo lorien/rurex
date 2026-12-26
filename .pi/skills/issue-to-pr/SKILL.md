@@ -80,9 +80,12 @@ loop runs at the quality of the model the session uses.
   branch, the PR number and the head SHA.
 - Follow-up rounds: read the review, fix every in-scope finding, refute with
   evidence what is wrong (a CPython `re` comparison, a test run), turn each
-  out-of-scope finding into a new issue, re-run the checks, post one summary
-  comment (what changed, what was refuted and why, what became an issue, the
-  new head SHA), then push. The author never writes a review.
+  out-of-scope finding into a new issue, keep this PR's report current so
+  it describes the whole final PR (never edit a report from an earlier
+  merged PR or add a separate report for a review round), re-run the
+  checks, post one summary comment (what changed, what was refuted and
+  why, what became an issue, the new head SHA), then push. The author never
+  writes a review.
 - When a decision is needed, return `BLOCKED: <question>` and stop.
 
 ## Plan reviewer
@@ -110,7 +113,7 @@ Read-only: no edits, no commits, no pushes.
 - Premise: quote the acceptance line from the issue, then judge the PR
   against that branch: a behaviour change where the issue asks for one, an
   honest ledger where the issue offers that branch.
-- Input: the diff against `origin/main`, the report, the issue, the
+- Input: the diff against `origin/main`, the PR's report, the issue, the
   plan, the plan verdict, the numbered findings carried into the
   implementation, and the earlier reviews with the author's replies.
 - Verify every claim yourself: `.venv/bin/python` against `re`, the tests,

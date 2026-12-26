@@ -10,14 +10,19 @@
   Documentation Sync rule in `spec/skills/work.md`).
 - Non-obvious settled constraints are recorded as current rules in the
   affected topical document.
+- `spec/report/` files are immutable once their PR is merged (or the task
+  is committed to `main`). Each PR adds one new report and may revise that
+  report while open so it describes the PR's final result; later work must
+  not edit a merged report, adds a new report for new work, and tracks
+  live follow-ups in GitHub issues.
 - Prose wraps at 80 columns; `tools/check_docs.py` enforces it, and
   `make check` and the CI `docs` job run that script. Exempt: fenced code,
   indented code blocks (a run of lines indented four or more columns that
   starts after a blank line), table rows, ATX headings, a link or image
   target, and an unbreakable token.
 - `spec/report/` and vendored directories are out of scope for the wrap
-  rule: reports quote archived task text, and vendored files are not ours
-  to reflow.
+  rule: reports quote historical task text, and vendored files are not
+  ours to reflow.
 
 ## Claims
 
