@@ -1,9 +1,9 @@
 # Documentation Sync
 
-`spec/docs/` carries the current truth, and `spec/report/` carries one
-session. A change is not done until every claim it touches is either
-verified or corrected: the code and the documents move in the same
-commit, never in a follow-up.
+`spec/docs/` carries the current truth, and `spec/report/` holds
+immutable snapshots of one session. A change is not done until every
+claim it touches is either verified or corrected: the code and the
+documents move in the same commit, never in a follow-up.
 
 `work.md` requires the sync at the finish point; this file is the
 procedure. The rules the procedure applies (how a claim must be written)
@@ -30,8 +30,9 @@ live in `spec/docs/conventions.md`, "Claims"; the mechanical half is
    - `testing.md` or `dev.md` when the steps they describe changed;
    - `api.md` when the public contract changed, `architecture.md` when a
      path changed.
-5. **Record the evidence in the report** under `### Docs checked` (see
-   `report_tracking.md`), one line per document: what was checked and how.
+5. **Record the evidence in the new report** under `### Docs checked`
+   (see `report_tracking.md`), one line per document: what was checked
+   and how. Do not edit an existing report to add evidence for new work.
 
 ## What counts as verified
 
@@ -53,6 +54,6 @@ until it can be, or say what would test it.
 the 80-column wrap, relative links, and the artifact count in `dev.md`
 against the release workflow. `docs-report`
 adds the one check that needs the report to exist: a change touching
-`spec/docs/` must add a report with a `### Docs checked` section, compared
-against `BASE` (`origin/main` by default). It cannot check whether the
-words are true; that is the review.
+`spec/docs/` must add a new report with a `### Docs checked` section,
+compared against `BASE` (`origin/main` by default). It cannot check
+whether the words are true; that is the review.

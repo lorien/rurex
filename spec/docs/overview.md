@@ -59,7 +59,7 @@ by placeholder release 0.0.1.
     spec/
       docs/              design documents (source of truth; see index.md)
       skills/            agent workflow files (work.md and friends)
-      report/            session reports
+      report/            immutable session reports
 
 Rust unit tests live in `#[cfg(test)]` modules next to the code in `src/`;
 the `tests/` directory at the repo root is the Python (pytest) suite.

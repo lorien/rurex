@@ -1,4 +1,4 @@
-# Report Tracking
+# Session Reports
 
 Based on result of a working session, compile a list of suggestions about
 how to change project environment, spec, tools, etc to help you build
@@ -8,6 +8,11 @@ things more effectively. Save this suggestions into new file in
 A report is written only when a task's work is complete and committed. It
 documents the work and the suggestions directly. Blocked or unfinished
 work does not produce a report.
+
+Reports are immutable snapshots: once committed, a report records the work
+as it stood at that commit and must not be edited afterwards. Later fixes,
+status changes, and follow-up work belong in new reports or GitHub issues,
+not in an old report. Do not update old report files or their markers.
 
 Filename: `report-<epoch>-<slug>.md`, where `<slug>` is a short
 hyphenated identifier of the task.
@@ -30,25 +35,5 @@ The report opens with what was done, then the suggestions:
 
 Item markers: `[open]` not yet addressed, `[acted]` already handled
 (append a one-line note), `[needs-decision]` requires an owner decision.
-
-Resolving an item is part of the resolving task, not a follow-up: when
-work addresses an `[open]` item or an owner decision settles a
-`[needs-decision]` item, update the source report's marker to `[acted]`
-(append a one-line note naming the resolution) in the **same commit**
-as the resolving work. Reports and GitHub issues are both trackers: a
-marker is one place a status lives and an issue is another, so the grep
-below covers the report side only. Resolving a task's own report is not
-enough — the originating report must be marked too. This is mandatory and
-is verified before the final commit (see `work.md`): the set reported by
-`rg -n '\[open\]|\[needs-decision\]' spec/report/` must contain only
-items that are genuinely still open or undecided, and is non-empty while
-any item is (plain `grep` reads `|` as a literal, so it matches nothing).
-
-There is no roll-up file: the set of still-open items is derived from the
-reports themselves, e.g.
-`rg -n '\[open\]|\[needs-decision\]' spec/report/`.
-
-Traceability: markers carry no commit hashes. The resolution commit of an
-item is found via `git blame` on the marker line, or `git log -S
-"<marker phrase>" -- <report>` (pickaxe) for the commit that changed an
-item's text.
+In a report they record only the state at the time the report is written;
+they are historical notes and are never changed by later work.
