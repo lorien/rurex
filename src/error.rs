@@ -74,6 +74,19 @@ pub(crate) fn line_col_bytes(pattern: &[u8], byte_pos: usize) -> (usize, usize) 
     (lineno, colno)
 }
 
+/// The `pos`, `lineno` and `colno` `re` reports for byte offset `at` of
+/// `pattern`: a `bytes` pattern counts bytes, a `str` pattern characters.
+pub(crate) fn position(pattern: &str, at: usize, bytes_mode: bool) -> (usize, usize, usize) {
+    if bytes_mode {
+        let (lineno, colno) = line_col_bytes(pattern.as_bytes(), at);
+        (at, lineno, colno)
+    } else {
+        let pos = byte_offset_to_char(pattern, at);
+        let (lineno, colno) = line_col_text(pattern, pos);
+        (pos, lineno, colno)
+    }
+}
+
 /// Build a `rurex.error` carrying `re.error`-style attributes:
 /// `msg`, `pattern`, `pos`, `lineno`, `colno`.
 ///
@@ -112,9 +125,10 @@ pub(crate) fn make_error(
 
 /// Rewrite a `regex-syntax` parse error to the message and byte offset
 /// CPython's `re` reports, for the kinds where they differ. Returns
-/// `None` to keep the engine's own wording. `pattern` is the (already
-/// inline-flag-adjusted) source, `cfg` the flags it is read under, and `at`
-/// the offset in it where the engine's error starts.
+/// `None` to keep the engine's own wording. `pattern` is the source after
+/// `flags::inline_adjust`, `cfg` the flags it is read under, and `at` the
+/// offset in it where the engine's error starts. The returned offset is
+/// also one in it; the caller maps it to the pattern as written.
 pub(crate) fn cppythonize_ast(
     kind: &regex_syntax::ast::ErrorKind,
     at: usize,

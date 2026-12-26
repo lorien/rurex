@@ -144,7 +144,14 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
             }
             if let Err(e) = Engine::new(engine_text, &cfg, bytes_mode) {
                 if !e.size_limit {
-                    validate_pattern(py, item, text, &cfg, bytes_mode)?;
+                    validate_pattern(
+                        py,
+                        item,
+                        (text, text),
+                        &flags::Shifts::default(),
+                        &cfg,
+                        bytes_mode,
+                    )?;
                     break;
                 }
             }

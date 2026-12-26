@@ -46,6 +46,8 @@
     (octal, `\b`, `\N`, an escaped non-ASCII character, `\<`, `\>`).
   - The patterns held no leading flag group and no leading verbose text,
     which shift positions (a known defect).
+    (Fixed in 2026/12/25
+    report-1798192892-error-positions-after-flag-folding.)
 - `make check` passes: `cargo test` 109 passed; `make test-all` 18111
   passed, 47 skipped with counters; 77 and 3484 passed in the conformance
   suites; 13346 passed, 4812 skipped on the release build.

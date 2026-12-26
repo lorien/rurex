@@ -32,6 +32,17 @@ enum Pattern {
     Bytes(Vec<u8>),
 }
 
+impl Pattern {
+    /// The pattern as text. `build_unwarned` rejects a `bytes` pattern
+    /// that is not UTF-8 before anything calls this.
+    fn text(&self) -> &str {
+        match self {
+            Pattern::Text(s) => s,
+            Pattern::Bytes(b) => std::str::from_utf8(b).expect("checked at compile"),
+        }
+    }
+}
+
 /// A compiled regular expression; construct via `rurex.compile` (or
 /// `rurex.Pattern(...)` directly). Mirrors `re.Pattern`:
 /// value equality on pattern text + flags, weakref-able, typing-
@@ -702,8 +713,10 @@ pub(crate) enum Hay<'a> {
 /// positions for full `re.error` attribute parity. Only the failure
 /// path calls this — the engine parses the pattern itself when it
 /// succeeds, so an accepted pattern is parsed once.
-/// `pattern` becomes the error's `pattern` attribute; `text` is the
-/// (UTF-8 validated) pattern text, as the user wrote it.
+/// `pattern` becomes the error's `pattern` attribute. `text` is the
+/// (UTF-8 validated) text to parse, `original` is the pattern as written,
+/// and `shifts` maps an offset in `text` to one in `original` (empty when
+/// the two are the same).
 ///
 /// The engine is built from the rewritten text (`flags::engine_text`),
 /// which for a `str` pattern removes the constructs that could match
@@ -717,22 +730,26 @@ pub(crate) enum Hay<'a> {
 /// The parse reads the text with the verbose class members spelled out
 /// (`flags::spell_verbose_members`), as the engine does, so that a class
 /// whose members the engine would skip does not take the blame for an
-/// error elsewhere. An error's offset is mapped back into `text`, and the
-/// message is built from `text`.
+/// error elsewhere. An error's offset is mapped back into `text`, the
+/// message is built from `text`, and the offset is then mapped through
+/// `shifts`: the two rewrites are undone in the reverse of their order.
 pub(crate) fn validate_pattern(
     py: Python<'_>,
     pattern: &Bound<'_, PyAny>,
-    text: &str,
+    (text, original): (&str, &str),
+    shifts: &flags::Shifts,
     cfg: &flags::Config,
     bytes_mode: bool,
 ) -> PyResult<()> {
     let checks: &[bool] = if bytes_mode { &[false] } else { &[false, true] };
     let spelled = flags::spell_verbose_members(text, cfg, bytes_mode);
-    let (parsed, shifts) = match &spelled {
-        Some((spelled, shifts)) => (spelled.as_str(), Some(shifts)),
-        None => (text, None),
+    let parsed = spelled.as_ref().map_or(text, |(s, _)| s.as_str());
+    // An offset in `parsed` as one in `text`.
+    let unspelled = |at: usize| {
+        spelled
+            .as_ref()
+            .map_or(at, |(_, moves)| flags::original_offset(moves, at))
     };
-    let original = |at: usize| shifts.map_or(at, |shifts| flags::original_offset(shifts, at));
     for &utf8 in checks {
         let mut parser = regex_syntax::ParserBuilder::new();
         parser
@@ -750,14 +767,14 @@ pub(crate) fn validate_pattern(
         // position-less error.
         let (msg, offset) = match &err {
             regex_syntax::Error::Parse(e) => {
-                let at = original(e.span().start.offset);
+                let at = unspelled(e.span().start.offset);
                 match error::cppythonize_ast(e.kind(), at, text, cfg, bytes_mode) {
                     Some((msg, at)) => (msg, Some(at)),
                     None => (e.kind().to_string(), Some(at)),
                 }
             }
             regex_syntax::Error::Translate(e) => {
-                let at = original(e.span().start.offset);
+                let at = unspelled(e.span().start.offset);
                 match error::cppythonize_hir(e.kind(), at) {
                     Some((msg, at)) => (msg, Some(at)),
                     None => (e.kind().to_string(), Some(at)),
@@ -765,19 +782,11 @@ pub(crate) fn validate_pattern(
             }
             _ => (err.to_string(), None),
         };
-        let (pos, lineno, colno) = match offset {
-            Some(off) if bytes_mode => {
-                let (l, c) = error::line_col_bytes(text.as_bytes(), off);
-                (Some(off), Some(l), Some(c))
-            }
-            Some(off) => {
-                let p = error::byte_offset_to_char(text, off);
-                let (l, c) = error::line_col_text(text, p);
-                (Some(p), Some(l), Some(c))
-            }
-            None => (None, None, None),
-        };
-        return Err(error::make_error(py, &msg, pattern, pos, lineno, colno)?);
+        // The offset is in `text`; the position is in the pattern as written.
+        return Err(match offset {
+            Some(at) => scan_error(py, &msg, pattern, (original, bytes_mode), shifts, at)?,
+            None => error::make_error(py, &msg, pattern, None, None, None)?,
+        });
     }
     Ok(())
 }
@@ -1259,10 +1268,28 @@ fn names_of<'a, I: Iterator<Item = Option<&'a str>>>(it: I) -> Option<Arc<Vec<Op
 /// character index for `str`, a byte offset for `bytes`.
 pub(crate) type Possessives = Vec<(usize, String)>;
 
+/// The pattern error for `msg` at byte offset `at` of `inline_adjust`'s
+/// output. `pos`, `lineno` and `colno` are counted in `original`, the
+/// pattern as written, which `shifts` maps `at` to: in bytes for a `bytes`
+/// pattern, in characters for a `str` pattern. The textual scans, the
+/// global-flags check and `validate_pattern` report through here.
+fn scan_error(
+    py: Python<'_>,
+    msg: &str,
+    pattern: &Bound<'_, PyAny>,
+    (original, bytes_mode): (&str, bool),
+    shifts: &flags::Shifts,
+    at: usize,
+) -> PyResult<PyErr> {
+    let at = flags::original_offset(shifts, at);
+    let (pos, lineno, colno) = error::position(original, at, bytes_mode);
+    error::make_error(py, msg, pattern, Some(pos), Some(lineno), Some(colno))
+}
+
 /// Run the stacked-quantifier scan over `adjusted`, the text the scan
 /// reads, and return its possessive modifiers. `shifts` maps their offsets
 /// back to `original`, the pattern as written. A stacked quantifier is
-/// `multiple repeat`, at its offset in `adjusted`.
+/// `multiple repeat`, at its position in `original`.
 pub(crate) fn scan_repeats(
     py: Python<'_>,
     pattern: &Bound<'_, PyAny>,
@@ -1284,18 +1311,14 @@ pub(crate) fn scan_repeats(
                 (pos, p.operator)
             })
             .collect()),
-        Err(at) => {
-            let pos = error::byte_offset_to_char(adjusted, at);
-            let (l, c) = error::line_col_text(adjusted, pos);
-            Err(error::make_error(
-                py,
-                "multiple repeat",
-                pattern,
-                Some(pos),
-                Some(l),
-                Some(c),
-            )?)
-        }
+        Err(at) => Err(scan_error(
+            py,
+            "multiple repeat",
+            pattern,
+            (original, bytes_mode),
+            shifts,
+            at,
+        )?),
     }
 }
 
@@ -1382,36 +1405,23 @@ impl Regex {
         // CPython rejects but the engine would accept (mid-pattern
         // global flags, stacked quantifiers). The user-visible
         // pattern text is unchanged (see `src`).
-        let adjusted = |text: &str| -> PyResult<(String, u32, Possessives)> {
+        let adjusted = |text: &str| -> PyResult<(String, u32, flags::Shifts, Possessives)> {
             let (rewritten, extra, shifts) =
                 flags::inline_adjust(text, flags & flags::VERBOSE != 0).map_err(|at| {
-                    let pos = error::byte_offset_to_char(text, at);
-                    let (l, c) = error::line_col_text(text, pos);
-                    error::make_error(
+                    // `at` is already an offset in `text`: nothing to map.
+                    scan_error(
                         py,
                         "global flags not at the start of the expression",
                         pattern,
-                        Some(pos),
-                        Some(l),
-                        Some(c),
+                        (text, bytes_mode),
+                        &flags::Shifts::default(),
+                        at,
                     )
-                    .unwrap_or_else(|_| {
-                        error::PatternError::new_err(
-                            "global flags not at the start of the expression",
-                        )
-                    })
+                    .unwrap_or_else(|err| err)
                 })?;
             if let Some((msg, at)) = flags::group_name_check(py, &rewritten, bytes_mode) {
-                let pos = error::byte_offset_to_char(&rewritten, at);
-                let (l, c) = error::line_col_text(&rewritten, pos);
-                return Err(error::make_error(
-                    py,
-                    &msg,
-                    pattern,
-                    Some(pos),
-                    Some(l),
-                    Some(c),
-                )?);
+                let original = (text, bytes_mode);
+                return Err(scan_error(py, &msg, pattern, original, &shifts, at)?);
             }
             let possessive = scan_repeats(
                 py,
@@ -1424,23 +1434,15 @@ impl Regex {
             // but an *invalid* one must fail with CPython's message and
             // position rather than the engine's "unknown extension ?(".
             if let Some((msg, at)) = flags::conditional_check(&rewritten) {
-                let pos = error::byte_offset_to_char(&rewritten, at);
-                let (l, c) = error::line_col_text(&rewritten, pos);
-                return Err(error::make_error(
-                    py,
-                    &msg,
-                    pattern,
-                    Some(pos),
-                    Some(l),
-                    Some(c),
-                )?);
+                let original = (text, bytes_mode);
+                return Err(scan_error(py, &msg, pattern, original, &shifts, at)?);
             }
-            Ok((rewritten, extra, possessive))
+            Ok((rewritten, extra, shifts, possessive))
         };
-        let (src, extra, possessive) = match &pat {
+        let (src, extra, shifts, possessive) = match &pat {
             Pattern::Text(s) => {
-                let (rewritten, extra, possessive) = adjusted(s)?;
-                (Pattern::Text(rewritten), extra, possessive)
+                let (rewritten, extra, shifts, possessive) = adjusted(s)?;
+                (Pattern::Text(rewritten), extra, shifts, possessive)
             }
             Pattern::Bytes(b) => {
                 // Byte patterns must be valid UTF-8 (raw byte
@@ -1448,8 +1450,9 @@ impl Regex {
                 // checked before any rewriting.
                 match std::str::from_utf8(b) {
                     Ok(s) => {
-                        let (rewritten, extra, possessive) = adjusted(s)?;
-                        (Pattern::Bytes(rewritten.into_bytes()), extra, possessive)
+                        let (rewritten, extra, shifts, possessive) = adjusted(s)?;
+                        let rewritten = Pattern::Bytes(rewritten.into_bytes());
+                        (rewritten, extra, shifts, possessive)
                     }
                     Err(_) => {
                         return Err(error::make_error(
@@ -1467,17 +1470,15 @@ impl Regex {
         let flags = flags | extra;
         let cfg = flags::translate(flags, bytes_mode).map_err(PyValueError::new_err)?;
 
-        // The error-path validator sees the adjusted source (`src`), not
-        // the user-visible pattern. The engine gets the rewrite of it
-        // (`flags::engine_text`: the verbose class members of a `str` or a
-        // `bytes` pattern, and the rest for a `str` pattern). The rewrite
-        // moves offsets, so the validator keeps the text before it, and
-        // every later reader of the pattern (prefilter, retry engine)
-        // sees the engine's text.
-        let text: &str = match &src {
-            Pattern::Text(s) => s,
-            Pattern::Bytes(b) => std::str::from_utf8(b).expect("checked above"),
-        };
+        // The error-path validator parses the adjusted source (`src`) and
+        // maps its offsets back to the pattern as written (`shifts`). The
+        // engine gets the rewrite of that source (`flags::engine_text`: the
+        // verbose class members of a `str` or a `bytes` pattern, and the
+        // rest for a `str` pattern). The validator keeps the text before it
+        // (it spells the members itself and maps them back), and every
+        // later reader of the pattern (prefilter, retry engine) sees the
+        // engine's text.
+        let text = src.text();
         let rewritten = flags::engine_text(text, &cfg, bytes_mode);
         let engine_text: &str = rewritten.as_deref().unwrap_or(text);
 
@@ -1500,7 +1501,8 @@ impl Regex {
             // is no syntax error, so it has none to explain.
             Err(e) => {
                 if !e.size_limit {
-                    validate_pattern(py, pattern, text, &cfg, bytes_mode)?;
+                    let texts = (text, pat.text());
+                    validate_pattern(py, pattern, texts, &shifts, &cfg, bytes_mode)?;
                 }
                 return Err(error::make_error(
                     py, &e.message, pattern, None, None, None,

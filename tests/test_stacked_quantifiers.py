@@ -26,9 +26,9 @@ pytestmark = pytest.mark.filterwarnings("ignore::rurex.PossessiveQuantifierWarni
         ("a+ +", rurex.VERBOSE, 3),
         ("a{2} +", rurex.VERBOSE, 5),
         ("a*   # comment\n +  b", rurex.VERBOSE, 16),
-        ("(?x)a* +", 0, 3),
+        ("(?x)a* +", 0, 7),
         ("(?x:a* +)", 0, 7),
-        ("(?x)(?:a* +)", 0, 6),
+        ("(?x)(?:a* +)", 0, 10),
     ],
 )
 def test_verbose_space_before_a_modifier_is_a_second_repeat(pattern, flags, position):
@@ -42,6 +42,7 @@ def test_verbose_space_before_a_modifier_is_a_second_repeat(pattern, flags, posi
     with pytest.raises(stdre.error) as theirs:
         stdre.compile(pattern, int(flags))
     assert theirs.value.msg == "multiple repeat"
+    assert theirs.value.pos == position
 
 
 def test_verbose_skips_whitespace_and_comments_elsewhere():
@@ -111,7 +112,7 @@ def test_counted_quantifier_ends_at_its_first_brace(pattern):
 def test_repeat_after_a_group_opener_is_nothing_to_repeat(pattern):
     # An opener holds nothing yet, so the first operator has nothing to
     # repeat and is no second repeat. The error is `re`'s, position
-    # included: the pattern has no leading flag group to move offsets.
+    # included.
     with pytest.raises(stdre.error) as theirs:
         stdre.compile(pattern)
     assert theirs.value.msg == "nothing to repeat"
@@ -314,7 +315,7 @@ def test_compile_set_multiple_repeat_error_names_the_stacked_pattern():
 
 def test_compile_set_error_position_is_in_the_pattern_as_written():
     # A set does not strip `(?i)`, so the position is in the text given, as
-    # `re` reports it. `compile` reports a position in the stripped text.
+    # `re` reports it.
     with pytest.raises(rurex.PatternError) as ours:
         rurex.compile_set(["(?i)a**"])
     with pytest.raises(stdre.error) as theirs:
@@ -359,8 +360,7 @@ def test_compile_set_repeat_after_a_self_closed_flag_group_is_nothing_to_repeat(
 )
 def test_compile_set_reads_openers_and_braces_like_re(pattern):
     # The set runs the scan `compile` runs, so a group opener is no atom
-    # and a `{` is a quantifier only where `re` reads one. None of these
-    # patterns has a leading flag group, so the positions agree.
+    # and a `{` is a quantifier only where `re` reads one.
     with pytest.raises(stdre.error) as theirs:
         stdre.compile(pattern)
     with pytest.raises(rurex.PatternError) as in_set:

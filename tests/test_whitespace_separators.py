@@ -307,6 +307,8 @@ ERROR_PATTERNS = [
     "é\\s[b-a]",
     r"\s\sx{1,2}{3}",
     r"\s(?x) a",
+    r"(?i)\s(",
+    r"(?a:\s)\s)",
 ]
 
 

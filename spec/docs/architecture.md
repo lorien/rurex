@@ -49,11 +49,18 @@ instances with the full `re.error` attribute set (`msg`, `pattern`, `pos`,
 A rejection that the validator accepts is an engine limit (compiled
 program too large) and maps to `rurex.error` with `None` positions.
 
-The validator reads the text after two earlier passes, which fold
-leading global flags (`(?i)` and the others) into the flag bits and
-rename `(?a:` to `(?-u:`. Both passes change the length of the text, so
-an error that follows a leading flag group or a `(?a:` reports a position
-that differs from `re`'s. This is a known defect.
+The scans and the validator read the output of one earlier pass,
+`src/flags.rs:inline_adjust`, which folds leading global flags (`(?i)`
+and the others) into the flag bits, drops the verbose space and comments
+around them, and rewrites `(?a:` to `(?-u:`. These changes move offsets,
+so the pass records each move, and `flags::original_offset` maps an
+offset back before it becomes a `pos`, `lineno` or `colno`. The textual
+scans, the global-flags check of `inline_adjust` and the `regex-syntax`
+pass (`validate_pattern`) report through `src/regex.rs:scan_error`. It
+maps the offset, then `src/error.rs:position` counts bytes for a `bytes`
+pattern and characters for a `str` pattern. The global-flags offset is
+already in the pattern as written. `scan_repeats` maps the offsets of the
+possessive warning itself. `compile_set` does not run `inline_adjust`.
 
 Two text rewrites follow those passes (`flags::engine_text`).
 
@@ -81,8 +88,8 @@ classes, `\S` `\W` `\D`, `.` and classes with a member above U+007F,
 with ASCII-only case folding spelled out in the island.
 The scan follows scoped flag groups and verbose mode. The engine and
 everything derived from the pattern text (prefilter, empty-match test,
-retry engine) read the rewritten text, while the validator and the
-reported positions use the text from before the rewrite, and
+retry engine) read the rewritten text, while the validator parses the
+text from before the second rewrite (which records no offset moves), and
 `Pattern.pattern` is the user's original. The validator parses with the
 engine's UTF-8 check off first, so an invalid-UTF-8 error from a
 rewritten-away construct does not hide a real one, then with it on, for
@@ -91,8 +98,9 @@ It parses the text with the verbose class members spelled
 (`regex::validate_pattern`), because the engine skips them: otherwise a
 class such as `[#]` would take the blame for an error after it, an
 unclosed group for one.
-It maps the error's offset back through `flags::original_offset`, and
-builds the message from the text as written.
+It maps the error's offset back through the moves of that spelling
+(`flags::original_offset`), builds the message from the output of
+`inline_adjust`, and only then maps through the moves of `inline_adjust`.
 The engine can stop at a range that is not the first one `re` rejects in
 a class. `flags::bad_range` uses the engine's offset only to find the
 class, reads it again as `re` does, through the same walk as the member

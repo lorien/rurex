@@ -96,11 +96,9 @@ pub fn translate(flags: u32, bytes_mode: bool) -> Result<Config, String> {
 /// Offsets move where this strips text (leading global groups, and
 /// verbose whitespace and comments while no atom has started) and where
 /// `(?a:` becomes the longer `(?-u:`. The third value records those
-/// moves for [`original_offset`]. The validator still reads the result,
-/// so an error after either change reports a wrong position (a known
-/// defect, `architecture.md`); only the possessive warning maps back. (The
-/// validator maps back the moves of `spell_verbose_members`, which it runs
-/// itself on this result.)
+/// moves. An offset in the result goes through [`original_offset`] before
+/// an error or a warning reports it. The `Err` offset, of a global flag
+/// group that does not lead, is already one in `text`.
 pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32, Shifts), usize> {
     let b = text.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
@@ -302,8 +300,10 @@ struct Mode {
 /// then gets the rewrite of [`rewrite_str`], which a `bytes` pattern, with
 /// no Unicode to match and no `re` meaning to restore, never gets.
 ///
-/// The result is for the engine only. Error positions come from the text
-/// before the rewrite, because the rewrite moves offsets.
+/// The result is for the engine only. The scans read the text before the
+/// rewrite. The validator parses the output of its first step,
+/// [`spell_verbose_members`], and maps the offsets back; the step for a
+/// `str` pattern moves offsets and records none of them.
 pub fn engine_text(text: &str, cfg: &Config, bytes_mode: bool) -> Option<String> {
     let spelled = spell_verbose_members(text, cfg, bytes_mode).map(|(spelled, _)| spelled);
     if bytes_mode {

@@ -207,13 +207,16 @@ Interpreter: free-threaded 3.14.2. Line numbers are those of e6e8940.
 - [open] The scan treats `[` as starting a Python-style class, like the
   other passes. Engine-only syntax that nests classes in a pattern (for
   example POSIX classes `[[:alpha:]]`) is scanned as Python would read it.
-- [open] The position defect after a leading flag group or a `(?a:` (see
+- [acted] The position defect after a leading flag group or a `(?a:` (see
   `architecture.md`) is in the error tests here too. When the defect is
   fixed, extend `ERROR_PATTERNS` in `tests/test_whitespace_separators.py`
   with patterns that put an `\s` and then an error after a leading flag
   group and after a `(?a:`, and compare them with `re`, as
   `test_error_message_and_position_unchanged` does for the others. No
   pattern there has the error after either today.
+  (Fixed in 2026/12/25
+  report-1798192892-error-positions-after-flag-folding: the defect is fixed and
+  `ERROR_PATTERNS` holds the two cases, compared with `re`.)
 
 ### Tooling/process
 

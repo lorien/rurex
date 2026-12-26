@@ -505,7 +505,7 @@ scripts there are not committed.
   "same length". Its doc comment and the comment at the rewrite now say it
   is one byte longer and that every leading global group is removed
   (corrected in the ticket-12 commit, which owns them).
-- [open] Positions in an error after a leading flag group or a `(?a:` are
+- [acted] Positions in an error after a leading flag group or a `(?a:` are
   wrong: the validator reads the text after `inline_adjust` (a leading
   `(?i)` moves them 4 back, each `(?a:` 1 forward; `architecture.md`). The
   fix must extend `ERROR_PATTERNS` in `tests/test_ascii_classes.py` and in
@@ -515,6 +515,9 @@ scripts there are not committed.
   rurex without it, so it shares the defect and cannot show it; the
   comparison with `re` is `test_error_message_and_position_agree_with_re`,
   which covers a subset.
+  (Fixed in 2026/12/25
+  report-1798192892-error-positions-after-flag-folding: positions map back to the pattern
+  as written, and both `ERROR_PATTERNS` lists hold the new cases.)
 - [open] `\p{L}` in an `ASCII` `str` pattern still fails (the engine's
   Unicode property needs Unicode mode, and `re` has no such escape, so
   the rewrite leaves it alone). A user-written `(?-u:` is accepted, an

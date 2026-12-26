@@ -150,11 +150,14 @@
   now listed in `api.md`, and the exhaustive comparison in
   `tests/test_verbose_class_members.py` excludes these bodies by an
   explicit rule (`engine_differs`); the engine's reading is not changed.
-- [open] An error that follows a leading global flag group or a `(?a:`
+- [acted] An error that follows a leading global flag group or a `(?a:`
   still has a shifted position (known defect, `architecture.md`); the
   error tests of the new file avoid it by not starting with one. A
   position inside a class after `inline_adjust` stripped a leading comment
   is shifted the same way.
+  (Fixed in 2026/12/25
+  report-1798192892-error-positions-after-flag-folding: errors map back
+  through the moves of `inline_adjust`.)
 - [acted] The message of a bad range inside a verbose class quoted the
   class up to its `]` (`bad character range z- a` for `[z- a]`, where `re`
   says `z- `). The position was not `re`'s either: it pointed at the class
@@ -164,6 +167,8 @@
   shifts the position (the item above). A class that rurex reads
   differently from `re`, or an escape that rurex rejects, can still give
   another error (`report-1798208400-bad-range-parity.md`).
+  (The shift is fixed in 2026/12/25
+  report-1798192892-error-positions-after-flag-folding.)
 
 ### Tooling/process
 

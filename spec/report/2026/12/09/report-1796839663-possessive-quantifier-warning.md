@@ -296,9 +296,12 @@ error-filter claim has no test (see the `:54-61` entry). Claims that say
 
 ### Spec/ADR amendments
 
-- [open] The `multiple repeat` position of `compile` still reports the
+- [acted] The `multiple repeat` position of `compile` still reports the
   adjusted text (see the same item in the ADR-0040 report), so it differs
   from `compile_set` after a leading `(?i)` or `(?x)`: `(?x)a* +` says
   position 3 in `compile` and 7 in `re` and `compile_set`. `Shifts` and
   `original_offset` hold the mapping; applying it to that error is the
   follow-up.
+  (Fixed in 2026/12/25
+  report-1798192892-error-positions-after-flag-folding: `scan_repeats` maps the
+  error offset through `original_offset`.)
