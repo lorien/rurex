@@ -2011,7 +2011,7 @@ def test_a_worker_serves_bursts_until_its_input_ends(
         # Two threads, three iterations each.
         assert reply["calls"] == (None if calls is None else 2 * 3 * calls)
         if sys.platform == "darwin":
-            assert reply["instructions"] > 0
+            assert reply["instructions"] is None or reply["instructions"] > 0
         else:
             assert reply["instructions"] is None
     assert replies[0]["check"]["kind"] == check_kind
@@ -2247,9 +2247,53 @@ def test_the_instruction_field_sits_where_the_sdk_puts_it():
     assert ctypes.sizeof(layout) == 16 + 35 * 8
 
 
+def test_a_zero_instruction_count_is_unavailable(monkeypatch):
+    class Info:
+        ri_instructions = 0
+
+    monkeypatch.setattr(measurement, "_rusage", lambda: Info())
+    assert measurement.instructions_retired() is None
+
+    class Counted:
+        ri_instructions = 123
+
+    monkeypatch.setattr(measurement, "_rusage", lambda: Counted())
+    assert measurement.instructions_retired() == 123
+
+
+def test_a_macos_host_without_the_counter_is_refused(monkeypatch):
+    import ab
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(measurement, "instructions_retired", lambda: None)
+    reason = ab.perf_required()
+    assert "--instructions" in reason and "reports none" in reason
+
+
+def test_a_macos_counter_error_is_refused(monkeypatch):
+    import ab
+
+    def fail():
+        raise OSError("proc_pid_rusage failed")
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(measurement, "instructions_retired", fail)
+    reason = ab.perf_required()
+    assert "--instructions" in reason and "reports none" in reason
+
+
+def test_a_burst_without_an_instruction_count_is_refused():
+    import ab
+
+    with pytest.raises(SystemExit, match="no instruction count"):
+        ab.instruction_count({"instructions": None, "calls": 1})
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS counter")
 def test_the_instruction_counter_grows_with_the_work():
     before = measurement.instructions_retired()
+    if before is None:
+        pytest.skip("this host reports no retired instructions")
     for _ in range(100_000):
         pass
     assert measurement.instructions_retired() - before > 100_000

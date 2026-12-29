@@ -289,7 +289,7 @@ class Gates:
             times_after = measurement.process_times_s()
             if self.perf:
                 self.perf.send("disable")
-            if before is not None:
+            if before is not None and after is not None:
                 self.instructions = after - before
             if times is not None:
                 cpu, runnable = (b - a for a, b in zip(times, times_after))

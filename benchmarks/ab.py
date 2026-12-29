@@ -65,9 +65,11 @@ efficiency or load, and `--jobs` single-threaded rows run at once, on Linux
 each held to one of the locked cores. Rows with more threads run alone, after
 those, because GIL hand-offs and lock waits depend on timing and change the
 count.
-On macOS a worker reads its own counter around its burst; on Linux it runs
-under `perf stat -e instructions`, which starts disabled and which the worker
-enables around its burst (`--control`, perf 5.10 or later).
+On macOS a worker reads its own counter around its burst, where the host
+reports one (virtual machines expose no CPU counters, and `--instructions`
+is refused there); on Linux it runs under `perf stat -e instructions`, which
+starts disabled and which the worker enables around its burst (`--control`,
+perf 5.10 or later).
 
 Each side directory must contain an importable rurex extension (for
 example `rurex.cpython-313-x86_64-linux-gnu.so`). With no directory the
@@ -282,10 +284,19 @@ def without_perf_notices(text):
 
 
 def perf_required():
-    """The error for `--instructions` on a host without a usable `perf`: one
-    that cannot switch its counting over `--control`, or cannot count the
-    event."""
+    """The error for `--instructions` on a host without a usable counter:
+    on Linux a `perf` that cannot switch its counting over `--control` or
+    cannot count the event; on macOS a host whose kernel reports no
+    retired instructions (a virtual machine)."""
     if sys.platform == "darwin":
+        try:
+            counted = measurement.instructions_retired() is not None
+        except OSError:
+            counted = False
+        if not counted:
+            return ("--instructions needs a macOS host that reports retired "
+                    "instructions; this host reports none (virtual machines "
+                    "do not count them)")
         return None
     if shutil.which("perf") is None:
         return "--instructions needs `perf` on PATH (Linux perf_event)"
@@ -506,6 +517,11 @@ def paired_bursts(open_pair, rng, retries):
 
 def instruction_count(reply):
     """A burst's instructions per call, or per pass for a corpus."""
+    if reply["instructions"] is None:
+        raise SystemExit(
+            "the host reported no instruction count for a burst; "
+            "--instructions needs a host that counts retired instructions"
+        )
     calls = reply.get("calls")
     return reply["instructions"] / calls if calls else reply["instructions"]
 
@@ -957,7 +973,8 @@ def parse_args():
                          "a layout-noise floor")
     ap.add_argument("--instructions", action="store_true",
                     help="count instructions per burst and report their "
-                         "ratio only (macOS: in process; Linux: `perf stat`)")
+                         "ratio only (macOS: in process, refused where the "
+                         "host reports no counter; Linux: `perf stat`)")
     ap.add_argument("--jobs", type=int, default=None,
                     help="--instructions only: single-threaded rows that run "
                          "at once (default: the performance cores on macOS, "

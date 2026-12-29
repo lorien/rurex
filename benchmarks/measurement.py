@@ -270,9 +270,13 @@ def _rusage():
 def instructions_retired():
     """Instructions this process has retired on all its threads, or None
     where the host does not report it to the process itself (only macOS
-    does; on Linux `ab.py` counts from outside with `perf`)."""
+    does; on Linux `ab.py` counts from outside with `perf`). A Mac VM
+    exposes no CPU counters, so its kernel reports 0 and this returns
+    None."""
     info = _rusage()
-    return None if info is None else info.ri_instructions
+    if info is None or info.ri_instructions == 0:
+        return None
+    return info.ri_instructions
 
 
 def process_times_s():
