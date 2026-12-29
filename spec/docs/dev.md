@@ -212,9 +212,9 @@ lowest of: the CPU of all threads together / the longest wall; that CPU /
 (that CPU + the time lost); and, where the wait is known per thread, the
 lowest thread's 1 - lost / wall. Linux reports the wait per thread (field 2
 of `/proc/thread-self/schedstat`). macOS reports it for the whole process
-where `proc_pid_rusage` provides it (`ri_runnable_time` less the CPU time),
-so there one thread that loses less than about a tenth of the CPU time of
-all threads is not detected. Where neither is known, the rule of the
+(`ri_runnable_time` less the CPU time, from `proc_pid_rusage`), so there
+one thread that loses less than about a tenth of the CPU time of all
+threads is not detected. Where neither is known, the rule of the
 published runs applies (`measurement.py:efficiency`): once the CPU sum
 shows that the threads ran in parallel, it takes the lowest thread's CPU
 / wall, and so rejects waits for the GIL too.

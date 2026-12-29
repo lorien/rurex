@@ -217,3 +217,15 @@ jobs:
             tests/rustregex/vendored_corpus_parity.py \
             tests/divergences/vendored_divergences_live.py \
             tests/divergences/vendored_divergences_engine.py -q
+      # What users install: the aarch64 release wheel, no test-only
+      # feature, imported from site-packages rather than the develop build.
+      - name: Shipped configuration (release wheel, no counters)
+        env:
+          RUREX_REQUIRE_COUNTERS: ""
+        run: |
+          source .venv/bin/activate
+          maturin build --release --out dist
+          .venv/bin/pip install --quiet --disable-pip-version-check \
+            --force-reinstall dist/*.whl
+          python -c "import rurex; assert not hasattr(rurex, '_counters'), 'counters build still installed'"
+          python -m pytest tests/ -q

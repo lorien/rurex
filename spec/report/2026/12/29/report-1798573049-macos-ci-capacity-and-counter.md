@@ -10,7 +10,10 @@
   failures and concurrency cancels alone; added 10/20/30-minute backoff
   by attempt with a 60-minute job timeout and a pre-rerun status/attempt
   check; retries with `gh run rerun --failed`, which reruns the cancelled
-  zero-step jobs.
+  zero-step jobs. Added `checks: read` to the token permissions, capture
+  the annotations before matching instead of piping through `grep -q`
+  under `pipefail`, and fail loudly when the annotations or status
+  request itself fails.
 - `.github/workflows/macos.yml`: triggers now schedule (Monday 03:00 UTC),
   release tags `v*`, and `workflow_dispatch`; `runs-on: macos-15`;
   collapsed the four jobs (rust plus Python 3.10/3.13/3.14t) into one
@@ -20,20 +23,22 @@
 - `.github/workflows/ci.yml`: `rust` job runs on `ubuntu-latest` and
   `ubuntu-24.04-arm` with a per-runner cache key; new `python-arm64` job
   runs Python 3.13 on `ubuntu-24.04-arm` with the counters build, pytest,
-  and the two-process conformance suites.
+  the two-process conformance suites, and the shipped release wheel.
 - `benchmarks/measurement.py`: `instructions_retired()` returns `None`
   when `_rusage()` is `None` or `ri_instructions == 0`; the docstring
   names the virtual-machine case.
 - `benchmarks/worker.py`: `Gates.follow` assigns `instructions` only when
   both readings are not `None`.
 - `benchmarks/ab.py`: `perf_required()` refuses `--instructions` on a
-  macOS host with no reported counter (or a `proc_pid_rusage` error);
-  `instruction_count()` exits clearly on a `None` count; module docstring
-  and `--instructions` help updated.
+  macOS host with no reported counter, and reports the
+  `proc_pid_rusage` error itself when the call raises; `instruction_count()`
+  exits clearly on a `None` count; module docstring and `--instructions`
+  help updated.
 - `tests/test_bench_harness.py`: the Darwin worker test accepts `None` or
   a positive count; the instruction-growth test skips when the host
   reports no counter; added tests for zero-to-`None`, the Darwin refusal,
-  the `OSError` refusal, and `instruction_count` on `None`.
+  the `OSError` refusal, the Darwin accepted path, a gate with one missing
+  instruction reading, and `instruction_count` on `None`.
 - `src/utf8.rs`: `fill_on_reuse` casts the cached UTF-8 pointer with
   `ptr.cast::<u8>()` instead of `ptr as *const u8`; on aarch64 Linux
   `c_char` is `u8`, so the first `rust (ubuntu-24.04-arm)` clippy run
@@ -41,27 +46,28 @@
 
 ### Docs checked
 
-- `spec/docs/testing.md:153` - CI matrix, `rust` arm64 matrix and
-  `python-arm64` job - read `.github/workflows/ci.yml` and compared the
-  job names, runners, Python versions, and conformance steps.
-- `spec/docs/testing.md:176` - macOS workflow triggers, single
-  `macos-15` job, 3.13 scope, and retry rule - read
+- `spec/docs/testing.md:157` — CI matrix, `rust` arm64 matrix and
+  `python-arm64` job (including its shipped-wheel step) — read
+  `.github/workflows/ci.yml` and compared the job names, runners, Python
+  versions, conformance steps, and shipped configuration step.
+- `spec/docs/testing.md:178` — macOS workflow triggers, single
+  `macos-15` job, 3.13 scope, and retry rule — read
   `.github/workflows/macos.yml` and `macos-retry.yml` and compared the
   triggers, job name, steps, and annotation check.
-- `spec/docs/testing.md:121` - macOS VM reports 0 for
+- `spec/docs/testing.md:120` — macOS VM reports 0 for
   `proc_pid_rusage` `ri_instructions`; instruction test skips and
-  `--instructions` is refused - read `benchmarks/measurement.py`,
+  `--instructions` is refused — read `benchmarks/measurement.py`,
   `benchmarks/ab.py:perf_required`, and the new tests; run `make check`.
-- `spec/docs/dev.md:215` - macOS per-process runnable-time wording
-  narrowed to where `proc_pid_rusage` provides it - compared with
-  `benchmarks/measurement.py:process_times_s`.
-- `spec/docs/dev.md:448` - macOS instruction counter bullet now names the
-  VM zero case, `None`, and the `perf_required` refusal - compared with
+- `spec/docs/dev.md:214` — macOS per-process runnable-time wording kept
+  as the original description of `measurement.py:process_times_s`, which
+  returns a reading rather than treating zero as unavailable.
+- `spec/docs/dev.md:448` — macOS instruction counter bullet names the VM
+  zero case, `None`, and the `perf_required` refusal — compared with
   `measurement.py:instructions_retired` and `ab.py:perf_required`.
-- `spec/docs/dev.md:565` - Repository and CI macOS bullet now matches the
+- `spec/docs/dev.md:565` — Repository and CI macOS bullet matches the
   weekly/tags/dispatch schedule, single job, Linux arm64 PR coverage, and
-  annotation-based retry - read the three workflow files.
-- `tools/check_docs.py` - wrap, links, counts pass on the tracked tree
+  annotation-based retry — read the three workflow files.
+- `tools/check_docs.py:1` — wrap, links, counts pass on the tracked tree
   and the new report; `make docs-report` run against `origin/main`.
 
 ### Spec amendments
@@ -113,3 +119,12 @@
 - During validation the collapsed `macos-15` job was cancelled before
   starting twice (15m01s each) with the exact hosted-runner capacity
   annotation the retry workflow now classifies.
+- The check-run annotations endpoint allows public resource reads without
+  `checks: read`, so `actions: write` alone works for this public repo;
+  the workflow grants `checks: read` defensively for private-repo or
+  permission-policy changes. The annotation call must not be piped into
+  `grep -q` under `bash -eo pipefail`: `grep` can exit early and SIGPIPE
+  `gh`, turning a match into a failed pipeline.
+- `benchmarks/measurement.py:process_times_s` has no unavailable sentinel
+  for `ri_runnable_time`; a zero value is returned as a real wait, so the
+  document describes the code rather than implying the VM case is handled.

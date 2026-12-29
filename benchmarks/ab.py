@@ -291,8 +291,9 @@ def perf_required():
     if sys.platform == "darwin":
         try:
             counted = measurement.instructions_retired() is not None
-        except OSError:
-            counted = False
+        except OSError as error:
+            return ("--instructions needs a macOS host that reports retired "
+                    f"instructions; proc_pid_rusage failed: {error}")
         if not counted:
             return ("--instructions needs a macOS host that reports retired "
                     "instructions; this host reports none (virtual machines "

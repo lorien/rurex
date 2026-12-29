@@ -2279,7 +2279,29 @@ def test_a_macos_counter_error_is_refused(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(measurement, "instructions_retired", fail)
     reason = ab.perf_required()
-    assert "--instructions" in reason and "reports none" in reason
+    assert "--instructions" in reason
+    assert "proc_pid_rusage failed" in reason
+
+
+def test_a_macos_host_with_a_counter_is_accepted(monkeypatch):
+    import ab
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(measurement, "instructions_retired", lambda: 123)
+    assert ab.perf_required() is None
+
+
+def test_a_gate_drops_an_instruction_count_when_one_reading_is_missing(
+        monkeypatch):
+    import worker
+
+    readings = iter([100, None])
+    monkeypatch.setattr(measurement, "instructions_retired",
+                        lambda: next(readings))
+    monkeypatch.setattr(measurement, "process_times_s", lambda: None)
+    gates = worker.Gates(0)
+    gates.follow()
+    assert gates.instructions is None
 
 
 def test_a_burst_without_an_instruction_count_is_refused():

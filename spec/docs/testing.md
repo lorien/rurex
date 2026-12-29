@@ -161,16 +161,18 @@ extension with `maturin develop --release --features counters` (as `make
 build-test` does), runs `pytest` with `RUREX_REQUIRE_COUNTERS=1` (item 3),
 and runs the conformance suites (below) on every matrix cell, Python
 3.10–3.15 plus the free-threaded builds. A `python-arm64` job runs the
-3.13 cell on `ubuntu-24.04-arm`: it compiles the scalar UTF-8 path
-(`#[cfg(not(target_arch = "x86_64"))]`) and pyo3 for aarch64 on every PR.
+3.13 configuration on `ubuntu-24.04-arm`: it compiles the scalar UTF-8
+path (`#[cfg(not(target_arch = "x86_64"))]`) and pyo3 for aarch64 on every
+PR, and checks the shipped release wheel like the x86 3.13 cell.
 The `docs` job runs
 `tools/check_docs.py` (item 4): the wrap rule, links, the artifact
 count, and the `Docs checked` section of the
-change's report (`skills/doc_sync.md`). The 3.13 and 3.14t cells then
-build the release wheel, install it from the built file, check that it
-carries no `_counters` and that its metadata still names the declared
-keywords and classifiers, and run the suite again: that is the
-configuration users install (issue #4). Runs and logs:
+change's report (`skills/doc_sync.md`). The 3.13 cells on both
+architectures and the x86 3.14t cell then build the release wheel,
+install it from the built file, check that it carries no `_counters`
+and that its metadata still names the declared keywords and
+classifiers, and run the suite again: that is the configuration users
+install (issue #4). Runs and logs:
 https://github.com/lorien/rurex/actions
 
 macOS arm64 runs in its own workflow (`.github/workflows/macos.yml`), on

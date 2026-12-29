@@ -13,6 +13,7 @@ on:
 
 permissions:
   actions: write
+  checks: read
 
 jobs:
   retry:
@@ -48,16 +49,28 @@ jobs:
             case "$conclusion" in
               success|skipped) continue ;;
               cancelled)
-                if [ "${runner:-}" = "" ] && [ "$steps" = "0" ] && \
-                   [ -n "$url" ] && \
-                   gh api "${url#https://api.github.com}/annotations" \
-                     --jq '.[] | .message' | grep -Fq "$INSIDE"; then
-                  echo "capacity miss: $name"
-                  capacity=$((capacity + 1))
-                else
+                if [ "${runner:-}" != "" ] || [ "$steps" != "0" ] || \
+                   [ -z "$url" ]; then
                   echo "job cancelled for another reason: $name"
                   genuine=$((genuine + 1))
+                  continue
                 fi
+                if ! annotations=$(gh api \
+                    "${url#https://api.github.com}/annotations" --paginate \
+                    --jq '.[] | .message'); then
+                  echo "could not read check-run annotations for $name" >&2
+                  exit 1
+                fi
+                case "$annotations" in
+                  *"$INSIDE"*)
+                    echo "capacity miss: $name"
+                    capacity=$((capacity + 1))
+                    ;;
+                  *)
+                    echo "job cancelled for another reason: $name"
+                    genuine=$((genuine + 1))
+                    ;;
+                esac
                 ;;
               *)
                 echo "job did not succeed: $name ($conclusion)"
@@ -83,9 +96,12 @@ jobs:
           sleep "$sleep_s"
 
           # A person or a newer run may have rerun it during the wait.
-          read -r status run_attempt < <(gh api \
-            "repos/$REPO/actions/runs/$RUN_ID" \
-            --jq '"\(.status) \(.run_attempt)"')
+          if ! info=$(gh api "repos/$REPO/actions/runs/$RUN_ID" \
+              --jq '"\(.status) \(.run_attempt)"'); then
+            echo "could not read the run status; leaving it alone" >&2
+            exit 0
+          fi
+          read -r status run_attempt <<<"$info"
           if [ "$status" != "completed" ] || [ "$run_attempt" != "$ATTEMPT" ]; then
             echo "run is $status at attempt $run_attempt; leaving it alone"
             exit 0
