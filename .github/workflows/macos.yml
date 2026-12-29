@@ -1,22 +1,18 @@
 name: macOS
 
-# The macOS cells live here, not in `ci.yml`. GitHub cancels a hosted
+# The macOS job lives here, not in `ci.yml`. GitHub cancels a hosted
 # arm64 macOS job that cannot acquire a runner within about 15 minutes,
-# before any step runs, so an in-PR cell would turn a branch red for a
-# capacity reason. This workflow runs when code lands on `main` (or when
-# a release tag is pushed), so it tests a tree that changed, and
-# `macos-retry.yml` re-runs a run whose jobs were cancelled before they
-# started.
+# before any step runs, so a per-PR cell would turn a branch red for a
+# capacity reason. It runs once a week, on release tags, and by hand;
+# `macos-retry.yml` re-runs a job that was cancelled before it started.
+#
+# One job covers both the Rust checks and the Python source install, so
+# a run needs one runner instead of four. The aarch64 code path and pyo3
+# build are covered on every PR by the arm64 Linux cells in `ci.yml`.
 on:
+  schedule:
+    - cron: "0 3 * * 1"
   push:
-    branches: [main]
-    paths:
-      - "src/**"
-      - "tests/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "pyproject.toml"
-      - ".github/workflows/macos.yml"
     # Path filters are not evaluated for tag pushes, so a release tag
     # always tests the commit that ships.
     tags: ["v*"]
@@ -24,20 +20,19 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  rust:
-    # arm64 compiles what x86_64 Linux never does: `src/utf8.rs` takes the
-    # scalar transcoder (`#[cfg(not(target_arch = "x86_64"))]`) instead of
-    # `src/utf8/simd.rs`, and pyo3 builds for aarch64.
-    runs-on: macos-latest
+  macos:
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-15
       # `cargo test` links pyo3 (the dev-dependency enables
       # `auto-initialize`), so the Rust tests need an interpreter with
       # headers; the image's `python3` has no guarantee of them.
@@ -51,57 +46,19 @@ jobs:
       - run: cargo test
         env:
           PYO3_PYTHON: python3
-
-  python:
-    strategy:
-      fail-fast: false
-      matrix:
-        # The oldest interpreter, the cell that builds the release wheel,
-        # and the free-threaded build. The other interpreters stay on Linux.
-        include:
-          - python-version: "3.10"
-            free-threaded: false
-          - python-version: "3.13"
-            free-threaded: false
-          - python-version: "3.14t"
-            free-threaded: true
-    name: python (${{ matrix.python-version }})
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          # The default key ignores matrix values, so a target/ built
-          # against one interpreter is restored into the free-threaded
-          # cell, and cargo reuses the stale pyo3 build config (3.14t:
-          # "init function returned uninitialized object").
-          key: py-${{ matrix.python-version }}
-      - uses: actions/setup-python@v5
-        if: ${{ !matrix.free-threaded }}
-        with:
-          # On arm64 macOS the manifest stops at 3.10.11 for the 3.10 cell
-          # (python.org stopped shipping macOS installers after it).
-          python-version: ${{ matrix.python-version }}
-      - uses: astral-sh/setup-uv@v7
-        if: ${{ matrix.free-threaded }}
-      - name: Set up free-threaded interpreter
-        if: ${{ matrix.free-threaded }}
-        run: |
-          uv python install "${{ matrix.python-version }}"
-          uv venv .venv --seed --python "${{ matrix.python-version }}"
       - name: Build extension and run tests
         env:
           RUREX_REQUIRE_COUNTERS: "1"
         run: |
-          if [ ! -x .venv/bin/python ]; then
-            python -m venv .venv
-          fi
+          python -m venv .venv
           .venv/bin/pip install --disable-pip-version-check --quiet maturin pytest
           source .venv/bin/activate
           maturin develop --release --features counters
           python -m pytest tests/ -q
       - name: Conformance suites (CPython test_re, rust-regex corpus, divergences)
+        # Two pytest processes, as in `make test-conformance`: the
+        # CPython harness replaces `re` process-wide and the parity
+        # suites need the real `re` as their oracle.
         run: |
           source .venv/bin/activate
           python -m pytest tests/cpython/vendored_test_re.py -q
@@ -110,11 +67,9 @@ jobs:
             tests/rustregex/vendored_corpus_parity.py \
             tests/divergences/vendored_divergences_live.py \
             tests/divergences/vendored_divergences_engine.py -q
-
       # The source install `README.md` documents, built as a wheel and
-      # imported from site-packages. Once, on the 3.13 cell.
+      # imported from site-packages.
       - name: Shipped configuration (release wheel, no counters)
-        if: ${{ matrix.python-version == '3.13' }}
         env:
           RUREX_REQUIRE_COUNTERS: ""
         run: |

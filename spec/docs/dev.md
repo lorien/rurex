@@ -212,12 +212,12 @@ lowest of: the CPU of all threads together / the longest wall; that CPU /
 (that CPU + the time lost); and, where the wait is known per thread, the
 lowest thread's 1 - lost / wall. Linux reports the wait per thread (field 2
 of `/proc/thread-self/schedstat`). macOS reports it for the whole process
-(`ri_runnable_time` less the CPU time, from `proc_pid_rusage`), so there one
-thread that loses less than about a tenth of the CPU time of all threads is
-not detected. Where neither is known, the rule of the published runs applies
-(`measurement.py:efficiency`): once the CPU sum shows that the threads ran
-in parallel, it takes the lowest thread's CPU / wall, and so rejects waits
-for the GIL too.
+where `proc_pid_rusage` provides it (`ri_runnable_time` less the CPU time),
+so there one thread that loses less than about a tenth of the CPU time of
+all threads is not detected. Where neither is known, the rule of the
+published runs applies (`measurement.py:efficiency`): once the CPU sum
+shows that the threads ran in parallel, it takes the lowest thread's CPU
+/ wall, and so rejects waits for the GIL too.
 
 Non-Python runners use the same lease through the wrapper:
 
@@ -447,7 +447,9 @@ host:
 
 - macOS: the worker reads its own `proc_pid_rusage` counter just outside
   its burst's timed window (`measurement.py:instructions_retired`), so
-  start-up, warm-up and preparation are not in it.
+  start-up, warm-up and preparation are not in it. A virtual machine
+  (including GitHub's macOS runners) reports 0; `instructions_retired`
+  returns `None` there and `ab.py:perf_required` refuses `--instructions`.
 - Linux: the worker runs under `perf stat -e instructions` (`ab.py:perf_stat`),
   which starts with counting disabled. The worker has `perf` enable it and
   disable it at the two points where it reads its counter on macOS, over
@@ -561,11 +563,13 @@ the other document's file.
 - Pushing: `git push -u origin main`. Every push and PR to `main`
   runs CI (`.github/workflows/ci.yml`).
 - macOS arm64 is a separate workflow (`.github/workflows/macos.yml`)
-  on a code push to `main`, a release tag, or dispatch: it is
-  portability coverage for the source install, not a wheel platform and
-  not a PR gate. A job cancelled before its first step is a capacity
-  miss; `.github/workflows/macos-retry.yml` re-runs it. `release.yml`
-  stays manylinux-only.
+  on a weekly schedule, a release tag, or dispatch: it is portability
+  coverage for the source install, not a wheel platform and not a PR
+  gate. One `macos-15` job runs the Rust checks and the Python 3.13 source
+  install; the arm64 Linux cells in `ci.yml` cover that code path on every
+  PR. A job cancelled before its first step with the hosted-runner
+  annotation is a capacity miss; `.github/workflows/macos-retry.yml`
+  re-runs it after a backoff. `release.yml` stays manylinux-only.
 - Watching runs: `gh run watch` or
   https://github.com/lorien/rurex/actions
 

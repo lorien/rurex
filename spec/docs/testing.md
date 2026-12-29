@@ -117,7 +117,11 @@ counting path runs on macOS too, and no test calls the real `perf`. What a
 burst scores, counts and checks is also tested with bursts in the test
 process. The tests that start the real `worker.py` skip under the `counters`
 build, which a worker refuses to time, so in `make test-all` they run in the
-last pass, on the plain release build. The exception is
+last pass, on the plain release build. On a macOS virtual machine the
+kernel reports 0 for `proc_pid_rusage` `ri_instructions`, so
+`measurement.py:instructions_retired` returns `None` and the instruction
+counter test skips; `ab.py:perf_required` refuses `--instructions` on such
+a host. The exception is
 `test_perf_counts_the_burst_and_nothing_before_or_after_it`: it runs the real
 worker through a stand-in that replaces the core selection, where the refusal
 is (`measurement.py:require_plain_build`), and the timed work.
@@ -151,12 +155,15 @@ is (`measurement.py:require_plain_build`), and the timed work.
 `make check` runs items 1–4 in order.
 
 CI runs the same checks on every push and PR to `main`
-(`.github/workflows/ci.yml`): the `rust` job covers items 1–2, the
-`python` job builds the extension with `maturin develop --release
---features counters` (as `make build-test` does), runs `pytest` with
-`RUREX_REQUIRE_COUNTERS=1` (item 3), and
-runs the conformance suites (below) on every matrix cell, Python
-3.10–3.15 plus the free-threaded builds. The `docs` job runs
+(`.github/workflows/ci.yml`): the `rust` job covers items 1–2 on both
+`ubuntu-latest` and `ubuntu-24.04-arm`, the `python` job builds the
+extension with `maturin develop --release --features counters` (as `make
+build-test` does), runs `pytest` with `RUREX_REQUIRE_COUNTERS=1` (item 3),
+and runs the conformance suites (below) on every matrix cell, Python
+3.10–3.15 plus the free-threaded builds. A `python-arm64` job runs the
+3.13 cell on `ubuntu-24.04-arm`: it compiles the scalar UTF-8 path
+(`#[cfg(not(target_arch = "x86_64"))]`) and pyo3 for aarch64 on every PR.
+The `docs` job runs
 `tools/check_docs.py` (item 4): the wrap rule, links, the artifact
 count, and the `Docs checked` section of the
 change's report (`skills/doc_sync.md`). The 3.13 and 3.14t cells then
@@ -167,17 +174,19 @@ configuration users install (issue #4). Runs and logs:
 https://github.com/lorien/rurex/actions
 
 macOS arm64 runs in its own workflow (`.github/workflows/macos.yml`), on
-a push to `main` that touches `src/`, `tests/` or a build file, on a
-release tag, and on `workflow_dispatch`; never on a pull request. A
-hosted arm64 macOS job that cannot acquire a runner within about 15
-minutes is cancelled before its first step, so a per-PR cell would be red
-at random. The workflow runs the `rust` steps above plus the
-3.10, 3.13 and 3.14t cells of the `python` job, and 3.13 also builds the
-release wheel. Both build the extension with `maturin develop --release
---features counters`, as `make build-test` does. It tests the source
-install `README.md` documents, since no macOS wheel ships.
-`.github/workflows/macos-retry.yml` re-runs the failed jobs when every
-non-successful job was cancelled, and leaves a real failure alone.
+a weekly schedule, a release tag, and `workflow_dispatch`; never on a
+pull request or a push to `main`. A hosted arm64 macOS job that cannot
+acquire a runner within about 15 minutes is cancelled before its first
+step, so a per-PR cell would be red at random. One job on `macos-15` runs
+the `rust` steps above, then the Python 3.13 source install: the counters
+build and pytest, the conformance suites, and the release-wheel step (3.10
+and 3.14t stay on Linux). It builds the extension with `maturin develop
+--release --features counters`, as `make build-test` does, and tests the
+source install `README.md` documents, since no macOS wheel ships.
+`.github/workflows/macos-retry.yml` retries a job whose check-run
+annotation says it was not acquired by a hosted runner, after a backoff
+bounded by attempt number, and leaves a real failure or a concurrency
+cancellation alone.
 
 ## Oracle guard: never share a process with the `re` shim
 
