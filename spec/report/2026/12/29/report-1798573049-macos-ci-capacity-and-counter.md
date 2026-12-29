@@ -34,6 +34,10 @@
   a positive count; the instruction-growth test skips when the host
   reports no counter; added tests for zero-to-`None`, the Darwin refusal,
   the `OSError` refusal, and `instruction_count` on `None`.
+- `src/utf8.rs`: `fill_on_reuse` casts the cached UTF-8 pointer with
+  `ptr.cast::<u8>()` instead of `ptr as *const u8`; on aarch64 Linux
+  `c_char` is `u8`, so the first `rust (ubuntu-24.04-arm)` clippy run
+  rejected the unnecessary cast.
 
 ### Docs checked
 
@@ -103,3 +107,9 @@
 - The old retry workflow never ran a successful rerun because its job had
   no checkout and `gh` could not infer the base repository; setting
   `GH_REPO` (and `--repo`) fixes that.
+- Adding `rust (ubuntu-24.04-arm)` to CI immediately caught an aarch64-only
+  clippy failure in `src/utf8.rs:1100`: `c_char` is `u8` there and `i8`
+  on x86_64, so the pointer cast was unnecessary on one target only.
+- During validation the collapsed `macos-15` job was cancelled before
+  starting twice (15m01s each) with the exact hosted-runner capacity
+  annotation the retry workflow now classifies.
