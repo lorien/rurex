@@ -1097,7 +1097,7 @@ fn fill_on_reuse<'py>(
     LAST_COLD_READ.with(|last| last.set(None));
     // SAFETY: CPython guarantees the cache is valid UTF-8 of `size` bytes.
     Ok(Some(unsafe {
-        std::str::from_utf8_unchecked(slice::from_raw_parts(ptr as *const u8, size as usize))
+        std::str::from_utf8_unchecked(slice::from_raw_parts(ptr.cast::<u8>(), size as usize))
     }))
 }
 
