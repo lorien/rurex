@@ -21,12 +21,12 @@ module, `rurex`.
 
 ## Compilation path
 
-`rurex.compile(pattern, flags=0)` validates inputs in Python types,
-maps flag bits to `regex::RegexBuilder` options in `src/flags.rs`
-(mirroring CPython's `fix_flags`, including its error messages and
-the `UNICODE`-forced-on normalization for `str` patterns), and builds
-the compiled regex once, storing it inside the `Regex` pyclass as a
-Rust struct field. Bytes patterns are built with the engine's Unicode
+`FlagsArg` in `src/flags.rs` carries the low 32 bits and whether the
+Python integer fits a signed C int. Out-of-range inputs bypass cache
+lookup. After inline flags are folded in, `translate_arg` checks mode
+conflicts before overflow and maps valid masks to engine options.
+`rurex.compile(pattern, flags=0)` stores the compiled regex inside the
+`Regex` pyclass as a Rust field. Bytes patterns use the engine's Unicode
 mode off, so classes are ASCII-only single bytes exactly like `re`.
 
 The pattern text first goes through the cheap textual passes that

@@ -15,7 +15,7 @@ use pyo3::types::{
 use crate::counters::{self, Counter};
 use crate::engine_cache::{BuildError, Engine, Found, Locs, Search};
 use crate::error;
-use crate::flags;
+use crate::flags::{self, FlagsArg};
 use crate::match_::{Match, Spans};
 use crate::prefilter::{self, Prefilter};
 use crate::retry::RetryEngine;
@@ -58,7 +58,7 @@ pub struct Regex {
     /// The engine source after inline-flag adjustment (leading global
     /// groups stripped, scoped `(?a:` rewritten to `(?-u:`).
     src: Pattern,
-    flags: u32,
+    flags: i32,
     /// Number of capture groups (excluding the implicit group 0).
     groups: usize,
     /// Capture names by group index (index 0 unnamed), shared with
@@ -1371,7 +1371,7 @@ fn variant_cache(
 
 impl Regex {
     /// Shared compile path for the constructor and `rurex.compile`.
-    pub(crate) fn build(pattern: &Bound<'_, PyAny>, flags: u32) -> PyResult<Self> {
+    pub(crate) fn build(pattern: &Bound<'_, PyAny>, flags: FlagsArg) -> PyResult<Self> {
         let (regex, possessive) = Self::build_unwarned(pattern, flags)?;
         // Warn only for a pattern that compiled.
         warn_possessive(pattern.py(), &possessive, None)?;
@@ -1382,7 +1382,7 @@ impl Regex {
     /// positions in `pattern`, go to the caller, which names them.
     pub(crate) fn build_unwarned(
         pattern: &Bound<'_, PyAny>,
-        flags: u32,
+        mut flags: FlagsArg,
     ) -> PyResult<(Self, Possessives)> {
         let py = pattern.py();
         let (pat, bytes_mode) = if let Ok(s) = pattern.cast::<PyString>() {
@@ -1405,9 +1405,9 @@ impl Regex {
         // CPython rejects but the engine would accept (mid-pattern
         // global flags, stacked quantifiers). The user-visible
         // pattern text is unchanged (see `src`).
-        let adjusted = |text: &str| -> PyResult<(String, u32, flags::Shifts, Possessives)> {
+        let adjusted = |text: &str| -> PyResult<(String, i32, flags::Shifts, Possessives)> {
             let (rewritten, extra, shifts) =
-                flags::inline_adjust(text, flags & flags::VERBOSE != 0).map_err(|at| {
+                flags::inline_adjust(text, flags.bits & flags::VERBOSE != 0).map_err(|at| {
                     // `at` is already an offset in `text`: nothing to map.
                     scan_error(
                         py,
@@ -1427,7 +1427,7 @@ impl Regex {
                 py,
                 pattern,
                 (&rewritten, text),
-                ((flags | extra) & flags::VERBOSE != 0, bytes_mode),
+                ((flags.bits | extra) & flags::VERBOSE != 0, bytes_mode),
                 &shifts,
             )?;
             // Conditionals are unsupported, so a valid one still fails —
@@ -1467,8 +1467,8 @@ impl Regex {
                 }
             }
         };
-        let flags = flags | extra;
-        let cfg = flags::translate(flags, bytes_mode).map_err(PyValueError::new_err)?;
+        flags.bits |= extra;
+        let cfg = flags::translate_arg(flags, bytes_mode)?;
 
         // The error-path validator parses the adjusted source (`src`) and
         // maps its offsets back to the pattern as written (`shifts`). The
@@ -2222,8 +2222,8 @@ impl Regex {
 #[pymethods]
 impl Regex {
     #[new]
-    #[pyo3(signature = (pattern, flags = 0))]
-    fn new(pattern: &Bound<'_, PyAny>, flags: u32) -> PyResult<Self> {
+    #[pyo3(signature = (pattern, flags = FlagsArg::ZERO), text_signature = "(pattern, flags=0)")]
+    fn new(pattern: &Bound<'_, PyAny>, flags: FlagsArg) -> PyResult<Self> {
         Self::build(pattern, flags)
     }
 
@@ -2237,7 +2237,7 @@ impl Regex {
     /// `UNICODE` is reported for str patterns (it is forced on unless
     /// `ASCII` is given).
     #[getter]
-    fn flags(&self) -> u32 {
+    fn flags(&self) -> i32 {
         self.flags
     }
 
@@ -2594,21 +2594,30 @@ impl Regex {
         };
         if self.flags != default {
             let mut names = Vec::new();
+            let mut remaining = self.flags & !default;
             for (bit, name) in [
                 (flags::IGNORECASE, "IGNORECASE"),
                 (flags::MULTILINE, "MULTILINE"),
                 (flags::DOTALL, "DOTALL"),
                 (flags::VERBOSE, "VERBOSE"),
                 (flags::ASCII, "ASCII"),
+                (128, "DEBUG"),
             ] {
-                if self.flags & bit != 0 {
+                if remaining & bit != 0 {
                     names.push(format!("rurex.{name}"));
+                    remaining &= !bit;
                 }
             }
-            if names.is_empty() {
-                out.push_str(&format!(", {}", self.flags));
+            out.push_str(", ");
+            if remaining < 0 {
+                // IntFlag.__or__ can normalize a negative result to a
+                // positive member. Combine the signed remainder as ints.
+                if !names.is_empty() {
+                    out.push_str(&format!("int({})|", names.join("|")));
+                }
+                out.push_str(&format!("-{:#x}", remaining.unsigned_abs()));
             } else {
-                out.push_str(&format!(", {}", names.join("|")));
+                out.push_str(&names.join("|"));
             }
         }
         out.push(')');
@@ -4133,8 +4142,8 @@ pub struct Scanner {
 #[pymethods]
 impl Scanner {
     #[new]
-    #[pyo3(signature = (lexicon, flags = 0))]
-    fn new<'py>(py: Python<'py>, lexicon: &Bound<'py, PyAny>, flags: u32) -> PyResult<Self> {
+    #[pyo3(signature = (lexicon, flags = FlagsArg::ZERO), text_signature = "(lexicon, flags=0)")]
+    fn new<'py>(py: Python<'py>, lexicon: &Bound<'py, PyAny>, flags: FlagsArg) -> PyResult<Self> {
         // Any iterable, as `re.Scanner` takes it (a list, a tuple, ...).
         let entries = lexicon.try_iter()?.collect::<PyResult<Vec<_>>>()?;
         let mut phrases: Vec<String> = Vec::with_capacity(entries.len());
@@ -4438,7 +4447,8 @@ mod tests {
     #[test]
     fn a_pattern_parses_a_template_once_and_not_for_another_pattern() {
         Python::attach(|py| {
-            let build = |p: &str| Regex::build(&PyString::new(py, p).into_any(), 0).unwrap();
+            let build =
+                |p: &str| Regex::build(&PyString::new(py, p).into_any(), FlagsArg::ZERO).unwrap();
             let (a, b) = (build(r"(a)(b)"), build(r"(a)(b)"));
             let first = a.template(br"\2\1-x").unwrap();
             assert!(Arc::ptr_eq(&first, &a.template(br"\2\1-x").unwrap()));

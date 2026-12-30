@@ -23,9 +23,8 @@ This document is the contract the implementation is written against.
 Flags are a `RegexFlag` `IntFlag` mirroring `re`'s (Python 3.11+):
 same members and values, short names (`I`, `M`, `S`, `U`, `X`, `A`,
 `L`) as aliases, and `str(rurex.I)` renders as `rurex.IGNORECASE`.
-`LOCALE` and `DEBUG` exist as constants like in `re` but raise
-`ValueError` when used. `Pattern.flags` returns a plain int, exactly
-like `re`'s.
+`LOCALE` and `DEBUG` exist as constants. See the flag rules below for
+negative masks. `Pattern.flags` returns a plain int.
 
 Module-level convenience functions mirror `re`'s, with
 `prefixmatch` alongside the historic `match` (both, exactly like
@@ -62,16 +61,22 @@ friends can be passed directly:
 | `VERBOSE`/`X`     | 64    | whitespace and `#` comments ignored in the pattern            |
 | `ASCII`/`A`       | 256   | ASCII-only `\w` `\d` `\s` `\b` and case folding (`str` only)  |
 
-Validation mirrors CPython's `re._parser.fix_flags`, including its
-messages: `UNICODE` with a `bytes` pattern raises `ValueError: cannot
-use UNICODE flag with a bytes pattern`; `ASCII | UNICODE` raises
-`ValueError: ASCII and UNICODE flags are incompatible`; `LOCALE` with
-a `str` pattern raises CPython's message. Bits the engine cannot honor
-are rejected loudly: `LOCALE` with `bytes` (`LOCALE is not supported
-by the rurex engine`), `TEMPLATE` (1), `DEBUG` (128), and any unknown
-bits (`unknown flag bits: 0x…`). `ASCII` on `bytes` is a no-op, as in
-`re`. `Pattern.flags` reports the normalized value like `re` does:
-`UNICODE` is forced on for `str` patterns compiled without `ASCII`.
+`compile` and the cached module functions reject nonzero flags with a
+compiled pattern, even for integers outside the signed 32-bit range.
+For source patterns, `src/flags.rs:translate_arg` checks mode conflicts
+before that range. A `str` pattern rejects `LOCALE` and the combination
+`ASCII | UNICODE`. A `bytes` pattern rejects `UNICODE` and the combination
+`ASCII | LOCALE`. These raise `ValueError` even for mixed flags like
+`1 | 4` on `str`. The range error is `OverflowError` with the message
+`Python int too large to convert to C int`.
+
+Within range, rurex rejects `LOCALE` on bytes even by itself. Non-negative
+masks also reject `TEMPLATE` (1), `DEBUG` (128) and unknown bits with
+`ValueError`. Negative masks preserve those bits in two's complement
+without enabling template semantics or debug output. `Pattern.flags`
+reports the signed mask with `UNICODE` set for `str` without `ASCII`.
+For example, `-512` becomes `-480` on `str` and stays `-512` on `bytes`.
+`ASCII` alone has no effect on bytes matching.
 
 In a Unicode `str` pattern `\s` and `\S` follow `str.isspace()`, like
 `re`: `\s` includes U+001C-U+001F, which the engine's own `\s` (the
@@ -173,7 +178,9 @@ translated to engine byte offsets internally.
 `Pattern` supports `copy`/`deepcopy` and pickling via `__reduce__`
 (recompiles from `pattern` + `flags`; a compiled program is not
 pickled). `repr(rx)` renders as `rurex.compile('a+')`, with flags when
-non-default.
+non-default. Negative masks include a signed hexadecimal remainder.
+For example, `rurex.compile('a', int(rurex.ASCII)|-0x200)` preserves
+`-256` by doing the final bitwise OR on plain integers.
 
 Zero-width matches follow CPython ≥3.7 semantics: after an empty
 match at position `p`, iteration (`finditer`, `findall`, `split`,

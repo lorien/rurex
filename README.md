@@ -114,8 +114,11 @@ These constructs raise `rurex.error` at compile time:
 - `\Z`; use `\z` for the absolute-end anchor
 - Octal escapes such as `\101`; use `\xNN`
 
-Flag problems raise `ValueError` instead: `LOCALE` and `DEBUG` exist as
-constants like in `re` but are not supported. `rurex.error` and
+Invalid flag combinations raise `ValueError` before the signed 32-bit
+range check can raise `OverflowError`. `LOCALE` is unsupported. Negative
+masks preserve `DEBUG`, bit 1 and unknown bits without enabling debug
+output or template semantics. Non-negative masks reject those bits.
+`rurex.error` and
 `rurex.PatternError` are the same class; the name shown in tracebacks
 follows the running interpreter's `re` (`error` before Python 3.13,
 `PatternError` from 3.13).

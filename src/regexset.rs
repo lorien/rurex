@@ -1,6 +1,6 @@
 //! The `RegexSet` type: single-pass multi-pattern membership matching.
 
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBytes, PyList, PyString};
 
@@ -29,7 +29,11 @@ pub struct RegexSet {
 }
 
 /// Shared build path for `rurex.compile_set`.
-pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> PyResult<RegexSet> {
+pub(crate) fn build(
+    py: Python<'_>,
+    patterns: &Bound<'_, PyAny>,
+    flags: flags::FlagsArg,
+) -> PyResult<RegexSet> {
     // Collect patterns from any iterable, enforcing one mode (the
     // first item's type decides).
     let mut items: Vec<Bound<'_, PyAny>> = Vec::new();
@@ -87,7 +91,7 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
     }
     let bytes_mode = mode.unwrap_or(false);
 
-    let cfg = flags::translate(flags, bytes_mode).map_err(PyValueError::new_err)?;
+    let cfg = flags::translate_arg(flags, bytes_mode)?;
 
     // The same scan as `Regex::build` runs: a stacked quantifier is
     // `multiple repeat`, and each possessive modifier warns once the set
@@ -103,7 +107,7 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
             py,
             item,
             (text, text),
-            (flags & flags::VERBOSE != 0, bytes_mode),
+            (cfg.ignore_whitespace, bytes_mode),
             &flags::Shifts::default(),
         ) {
             Ok(found) => possessive.push((n, found)),

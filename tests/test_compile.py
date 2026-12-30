@@ -73,6 +73,107 @@ def test_unsupported_and_unknown_flags():
 
 
 @pytest.mark.parametrize(
+    "pattern, flags, stored",
+    [
+        ("a", -256, -256),
+        ("a", -512, -480),
+        (b"a", -512, -512),
+        ("a", -(2**31), -(2**31) + 32),
+        (b"a", -(2**31), -(2**31)),
+        ("(?i)a", -256, -254),
+        ("a", -128, -128),  # DEBUG
+    ],
+)
+def test_negative_flags_like_re(pattern, flags, stored):
+    assert stdre.compile(pattern, flags).flags == stored
+    rx = rurex.compile(pattern, flags)
+    assert rx.flags == rurex.Pattern(pattern, flags).flags == stored
+    assert rurex.search(pattern, pattern, flags).re.flags == stored
+    assert eval(repr(rx), {"rurex": rurex}) == rx
+
+
+def test_negative_template_bit():
+    # The meaning of bit 1 depends on the Python version.
+    for pattern in ("a", b"a"):
+        rx = rurex.compile(pattern, -255)
+        assert rx.flags == -255
+        assert rx.fullmatch(pattern)
+        assert eval(repr(rx), {"rurex": rurex}) == rx
+
+
+def test_flags_repr():
+    assert repr(rurex.compile("a", -256)) == "rurex.compile('a', int(rurex.ASCII)|-0x200)"
+    assert repr(rurex.compile("a", -512)) == "rurex.compile('a', -0x200)"
+    assert repr(rurex.compile("a", 256)) == "rurex.compile('a', rurex.ASCII)"
+    assert repr(rurex.compile("a", 258)) == "rurex.compile('a', rurex.IGNORECASE|rurex.ASCII)"
+
+
+@pytest.mark.parametrize(
+    "pattern, flags",
+    [
+        ("a", -1),
+        (b"a", -1),
+        ("a", -224),
+        ("a", 1 | 4),
+        (b"a", 128 | 32),
+        ("a", 2**32 - 1),
+        (b"a", 2**80 | 32),
+        ("a", -(2**80) | 4),
+    ],
+)
+def test_mode_errors_precede_range_and_unsupported_flags(pattern, flags):
+    with pytest.raises(ValueError) as expected:
+        stdre.compile(pattern, flags)
+    with pytest.raises(ValueError) as actual:
+        rurex.compile(pattern, flags)
+    assert str(actual.value) == str(expected.value)
+
+
+@pytest.mark.parametrize("flags", [2**31, 2**32, 2**80, -(2**31) - 512])
+def test_flags_out_of_range(flags):
+    with pytest.raises(OverflowError):
+        stdre.compile("a", flags)
+    with pytest.raises(OverflowError, match="^Python int too large to convert to C int$"):
+        rurex.compile("a", flags)
+    for module in (stdre, rurex):
+        rx = module.compile("a")
+        message = "cannot process flags argument with a compiled pattern"
+        with pytest.raises(ValueError, match=message):
+            module.compile(rx, flags)
+        with pytest.raises(ValueError, match=message):
+            module.search(rx, "a", flags)
+
+
+def test_cache_preserves_high_flag_bits():
+    positive = rurex.search("a", "a", 256).re
+    negative = rurex.search("a", "a", 256 | -512).re
+    assert positive.flags == 256
+    assert negative.flags == -256
+    with pytest.raises(OverflowError):
+        rurex.search("a", "a", 2**32 - 256)
+    assert rurex.search("a", "a", 256).re is positive
+    assert rurex.search("a", "a", -256).re is negative
+
+
+def test_wide_flags_reach_mode_checks_in_constructors():
+    with pytest.raises(ValueError, match="ASCII and UNICODE flags are incompatible"):
+        rurex.Pattern("(?a)a", 2**32 | 32)
+    with pytest.raises(ValueError, match="cannot use UNICODE flag with a bytes pattern"):
+        rurex.compile_set([b"a"], 2**32 | 32)
+    with pytest.raises(ValueError, match="cannot use LOCALE flag with a str pattern"):
+        rurex.Scanner([("a", None)], 2**32 | 4)
+
+
+def test_negative_flags_matching():
+    flags = -254  # ASCII and IGNORECASE
+    assert rurex.sub("a", "x", "A!", flags=flags) == stdre.sub("a", "x", "A!", flags=flags)
+    assert rurex.compile_set(["a", r"\d"], flags).matches("A٣") == [True, False]
+    lexicon = [("a", "letter"), (r"\d", "digit")]
+    expected = stdre.Scanner(lexicon, flags).scan("A٣")
+    assert rurex.Scanner(lexicon, flags).scan("A٣") == expected == (["letter"], "٣")
+
+
+@pytest.mark.parametrize(
     "pattern",
     [
         "(a",  # unclosed group

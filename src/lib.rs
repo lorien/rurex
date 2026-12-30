@@ -22,6 +22,7 @@ mod template;
 mod utf8;
 mod vendor;
 
+use flags::FlagsArg;
 use match_::Match;
 use regex::{FindIter, Regex, Scanner, substitute};
 use regexset::RegexSet;
@@ -33,7 +34,7 @@ const MAX_CACHE: usize = 512;
 /// `pattern_type_ptr`), its text bytes and the flags. `re` keys on the
 /// exact type, so an exact `str` and a subclass instance are separate
 /// entries (and `.pattern` stays the object that was passed).
-type CacheKey = (usize, Vec<u8>, u32);
+type CacheKey = (usize, Vec<u8>, i32);
 
 /// The address of the pattern's type, the first cache-key component.
 ///
@@ -92,7 +93,7 @@ struct LastHit {
 impl LastHit {
     /// Write the pattern into the slot's key buffer, reusing its
     /// capacity, and mark `rx` as not belonging to it.
-    fn stage(&mut self, type_ptr: usize, flags: u32, text: &[u8]) {
+    fn stage(&mut self, type_ptr: usize, flags: i32, text: &[u8]) {
         self.generation = 0;
         self.key.0 = type_ptr;
         self.key.2 = flags;
@@ -118,11 +119,15 @@ fn last_hit() -> &'static std::thread::LocalKey<RefCell<LastHit>> {
 /// module-level convenience function. Mirrors CPython's `re._compile`:
 /// FIFO eviction at 512 entries, keyed by pattern type, text, and
 /// flags.
-fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyResult<Py<Regex>> {
+fn cached_compile(
+    py: Python<'_>,
+    pattern: &Bound<'_, PyAny>,
+    flags: FlagsArg,
+) -> PyResult<Py<Regex>> {
     // Like re: an already-compiled pattern is returned as-is (flags
     // are rejected — they cannot be combined with a compiled pattern).
     if let Ok(rx) = pattern.extract::<PyRef<'_, Regex>>() {
-        if flags != 0 {
+        if flags.is_set() {
             return Err(PyValueError::new_err(
                 "cannot process flags argument with a compiled pattern",
             ));
@@ -144,6 +149,13 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
             pattern.get_type()
         )));
     };
+    // An int outside the C int range never compiles, and its low bits
+    // must not find another value's entry: `build` reports it after the
+    // checks `re` makes first.
+    if !flags.fits {
+        return Py::new(py, Regex::build(pattern, flags)?);
+    }
+    let bits = flags.bits;
 
     let type_ptr = pattern_type_ptr(pattern);
     let generation = CACHE_GENERATION.load(Ordering::Relaxed);
@@ -152,14 +164,14 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
         if let Some(rx) = &slot.rx
             && slot.generation == generation
             && slot.key.0 == type_ptr
-            && slot.key.2 == flags
+            && slot.key.2 == bits
             && slot.key.1.as_slice() == text
         {
             return Some(rx.clone_ref(py));
         }
         // Stage this pattern in the slot's own key buffer and ask the
         // shared cache with it.
-        slot.stage(type_ptr, flags, text);
+        slot.stage(type_ptr, bits, text);
         let rx = CACHE
             .lock()
             .expect("pattern cache lock")
@@ -175,7 +187,7 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
     }
 
     let rx = Py::new(py, Regex::build(pattern, flags)?)?;
-    let key: CacheKey = (type_ptr, text.to_vec(), flags);
+    let key: CacheKey = (type_ptr, text.to_vec(), bits);
     {
         let mut cache = CACHE.lock().expect("pattern cache lock");
         if cache.map.len() >= MAX_CACHE {
@@ -188,7 +200,7 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
     }
     last_hit().with(|slot| {
         let mut slot = slot.borrow_mut();
-        slot.stage(type_ptr, flags, text);
+        slot.stage(type_ptr, bits, text);
         slot.rx = Some(rx.clone_ref(py));
         slot.generation = generation;
     });
@@ -259,10 +271,13 @@ fn escape_bytes(bytes: &[u8]) -> Vec<u8> {
 /// Compile a regular expression into a `rurex.Pattern`. An already
 /// compiled pattern is returned unchanged, like `re.compile`.
 #[pyfunction]
-#[pyo3(signature = (pattern, flags = 0))]
-fn compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyResult<Py<Regex>> {
+#[pyo3(
+    signature = (pattern, flags = FlagsArg::ZERO),
+    text_signature = "(pattern, flags=0)"
+)]
+fn compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: FlagsArg) -> PyResult<Py<Regex>> {
     if let Ok(rx) = pattern.extract::<PyRef<'_, Regex>>() {
-        if flags != 0 {
+        if flags.is_set() {
             return Err(PyValueError::new_err(
                 "cannot process flags argument with a compiled pattern",
             ));
@@ -275,8 +290,11 @@ fn compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyResult<P
 /// Compile many patterns into a `rurex.RegexSet` that scans for all of
 /// them in a single pass (membership only).
 #[pyfunction]
-#[pyo3(signature = (patterns, flags = 0))]
-fn compile_set(patterns: &Bound<'_, PyAny>, flags: u32) -> PyResult<RegexSet> {
+#[pyo3(
+    signature = (patterns, flags = FlagsArg::ZERO),
+    text_signature = "(patterns, flags=0)"
+)]
+fn compile_set(patterns: &Bound<'_, PyAny>, flags: FlagsArg) -> PyResult<RegexSet> {
     regexset::build(patterns.py(), patterns, flags)
 }
 
@@ -288,12 +306,15 @@ fn purge() {
 }
 
 #[pyfunction]
-#[pyo3(signature = (pattern, string, flags = 0))]
+#[pyo3(
+    signature = (pattern, string, flags = FlagsArg::ZERO),
+    text_signature = "(pattern, string, flags=0)"
+)]
 fn search<'py>(
     py: Python<'py>,
     pattern: &Bound<'py, PyAny>,
     string: &Bound<'py, PyAny>,
-    flags: u32,
+    flags: FlagsArg,
 ) -> PyResult<Option<Py<Match>>> {
     let rx = cached_compile(py, pattern, flags)?;
     Ok(match Regex::search_from(&rx, py, string, 0, None)? {
@@ -304,12 +325,15 @@ fn search<'py>(
 
 /// `re.prefixmatch` — the Python 3.15 preferred name for `match`.
 #[pyfunction]
-#[pyo3(signature = (pattern, string, flags = 0))]
+#[pyo3(
+    signature = (pattern, string, flags = FlagsArg::ZERO),
+    text_signature = "(pattern, string, flags=0)"
+)]
 fn prefixmatch<'py>(
     py: Python<'py>,
     pattern: &Bound<'py, PyAny>,
     string: &Bound<'py, PyAny>,
-    flags: u32,
+    flags: FlagsArg,
 ) -> PyResult<Option<Py<Match>>> {
     let rx = cached_compile(py, pattern, flags)?;
     Ok(match Regex::match_from(&rx, py, string, 0, None)? {
@@ -321,12 +345,16 @@ fn prefixmatch<'py>(
 /// The historic name for `prefixmatch`, soft deprecated in CPython
 /// 3.15 but kept for compatibility — exactly like `re`.
 #[pyfunction]
-#[pyo3(name = "match", signature = (pattern, string, flags = 0))]
+#[pyo3(
+    name = "match",
+    signature = (pattern, string, flags = FlagsArg::ZERO),
+    text_signature = "(pattern, string, flags=0)"
+)]
 fn py_match<'py>(
     py: Python<'py>,
     pattern: &Bound<'py, PyAny>,
     string: &Bound<'py, PyAny>,
-    flags: u32,
+    flags: FlagsArg,
 ) -> PyResult<Option<Py<Match>>> {
     let rx = cached_compile(py, pattern, flags)?;
     Ok(match Regex::match_from(&rx, py, string, 0, None)? {
@@ -336,12 +364,15 @@ fn py_match<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (pattern, string, flags = 0))]
+#[pyo3(
+    signature = (pattern, string, flags = FlagsArg::ZERO),
+    text_signature = "(pattern, string, flags=0)"
+)]
 fn fullmatch<'py>(
     py: Python<'py>,
     pattern: &Bound<'py, PyAny>,
     string: &Bound<'py, PyAny>,
-    flags: u32,
+    flags: FlagsArg,
 ) -> PyResult<Option<Py<Match>>> {
     let rx = cached_compile(py, pattern, flags)?;
     Ok(match Regex::fullmatch_from(&rx, py, string, 0, None)? {
@@ -351,24 +382,30 @@ fn fullmatch<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (pattern, string, flags = 0))]
+#[pyo3(
+    signature = (pattern, string, flags = FlagsArg::ZERO),
+    text_signature = "(pattern, string, flags=0)"
+)]
 fn findall<'py>(
     py: Python<'py>,
     pattern: &Bound<'py, PyAny>,
     string: &Bound<'py, PyAny>,
-    flags: u32,
+    flags: FlagsArg,
 ) -> PyResult<Bound<'py, PyAny>> {
     let rx = cached_compile(py, pattern, flags)?;
     Ok(Regex::findall_from(&rx, py, string, 0, None)?.into_any())
 }
 
 #[pyfunction]
-#[pyo3(signature = (pattern, string, flags = 0))]
+#[pyo3(
+    signature = (pattern, string, flags = FlagsArg::ZERO),
+    text_signature = "(pattern, string, flags=0)"
+)]
 fn finditer(
     py: Python<'_>,
     pattern: &Bound<'_, PyAny>,
     string: &Bound<'_, PyAny>,
-    flags: u32,
+    flags: FlagsArg,
 ) -> PyResult<Py<FindIter>> {
     let rx = cached_compile(py, pattern, flags)?;
     let it = Regex::finditer_from(&rx, py, string, 0, None)?;
@@ -376,27 +413,33 @@ fn finditer(
 }
 
 #[pyfunction]
-#[pyo3(signature = (pattern, string, maxsplit = 0, flags = 0))]
+#[pyo3(
+    signature = (pattern, string, maxsplit = 0, flags = FlagsArg::ZERO),
+    text_signature = "(pattern, string, maxsplit=0, flags=0)"
+)]
 fn split<'py>(
     py: Python<'py>,
     pattern: &Bound<'py, PyAny>,
     string: &Bound<'py, PyAny>,
     maxsplit: isize,
-    flags: u32,
+    flags: FlagsArg,
 ) -> PyResult<Bound<'py, PyAny>> {
     let rx = cached_compile(py, pattern, flags)?;
     Ok(Regex::split_from(&rx, py, string, maxsplit)?.into_any())
 }
 
 #[pyfunction]
-#[pyo3(signature = (pattern, repl, string, count = 0, flags = 0))]
+#[pyo3(
+    signature = (pattern, repl, string, count = 0, flags = FlagsArg::ZERO),
+    text_signature = "(pattern, repl, string, count=0, flags=0)"
+)]
 fn sub<'py>(
     py: Python<'py>,
     pattern: &Bound<'py, PyAny>,
     repl: &Bound<'py, PyAny>,
     string: &Bound<'py, PyAny>,
     count: isize,
-    flags: u32,
+    flags: FlagsArg,
 ) -> PyResult<Bound<'py, PyAny>> {
     let rx = cached_compile(py, pattern, flags)?;
     let (result, _) = substitute(&rx, py, repl, string, count)?;
@@ -404,14 +447,17 @@ fn sub<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (pattern, repl, string, count = 0, flags = 0))]
+#[pyo3(
+    signature = (pattern, repl, string, count = 0, flags = FlagsArg::ZERO),
+    text_signature = "(pattern, repl, string, count=0, flags=0)"
+)]
 fn subn(
     py: Python<'_>,
     pattern: &Bound<'_, PyAny>,
     repl: &Bound<'_, PyAny>,
     string: &Bound<'_, PyAny>,
     count: isize,
-    flags: u32,
+    flags: FlagsArg,
 ) -> PyResult<(Py<PyAny>, usize)> {
     let rx = cached_compile(py, pattern, flags)?;
     substitute(&rx, py, repl, string, count)
@@ -462,10 +508,7 @@ fn rurex(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Flags as a `RegexFlag` IntFlag, mirroring `re` (Python 3.11+):
     // same members, same values, short names as aliases, and the same
     // module-prefixed repr (`str(rurex.I)` is `'rurex.IGNORECASE'`).
-    // `LOCALE` and `DEBUG` exist as constants like in `re`; using
-    // them still raises `ValueError` (see flags::translate). Rust
-    // internals keep taking plain u32s — IntFlag members convert
-    // transparently both ways.
+    // LOCALE is unsupported. DEBUG is retained only in negative masks.
     let py = m.py();
     let flag_globals = pyo3::types::PyDict::new(py);
     flag_globals.set_item("__name__", "rurex")?;
@@ -545,7 +588,7 @@ fn rurex(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cached_compile, escape_bytes};
+    use super::{FlagsArg, cached_compile, escape_bytes};
     use pyo3::prelude::*;
     use pyo3::types::PyString;
     use std::alloc::{GlobalAlloc, Layout, System};
@@ -594,13 +637,14 @@ mod tests {
             let a = PyString::new(py, r"cache_hit_a(\d+)");
             let b = PyString::new(py, r"cache_hit_b(\w+)");
             // The first call compiles and fills the shared cache.
-            let first_a = cached_compile(py, a.as_any(), 0).expect("compile a");
-            let first_b = cached_compile(py, b.as_any(), 0).expect("compile b");
+            let zero = FlagsArg::ZERO;
+            let first_a = cached_compile(py, a.as_any(), zero).expect("compile a");
+            let first_b = cached_compile(py, b.as_any(), zero).expect("compile b");
             let mut hits = Vec::with_capacity(8);
             let allocations = allocations_in(|| {
                 for _ in 0..4 {
-                    hits.push(cached_compile(py, a.as_any(), 0).expect("hit a"));
-                    hits.push(cached_compile(py, b.as_any(), 0).expect("hit b"));
+                    hits.push(cached_compile(py, a.as_any(), zero).expect("hit a"));
+                    hits.push(cached_compile(py, b.as_any(), zero).expect("hit b"));
                 }
             });
             assert_eq!(allocations, 0);

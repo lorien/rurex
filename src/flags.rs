@@ -2,26 +2,26 @@
 //!
 //! Flag bits are value-compatible with the stdlib `re` module, so users
 //! can pass `re.IGNORECASE` (and friends) directly to `rurex.compile`.
-//! Bits the engine cannot honor are
-//! rejected loudly, mirroring CPython's `re._parser.fix_flags` messages.
+//! Negative masks retain unused bits. LOCALE is always unsupported.
 
 use std::borrow::Cow;
 
+use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyString;
 
 /// Case-insensitive matching (`re.IGNORECASE`).
-pub const IGNORECASE: u32 = 2;
+pub const IGNORECASE: i32 = 2;
 /// `^`/`$` match at line boundaries (`re.MULTILINE`).
-pub const MULTILINE: u32 = 8;
+pub const MULTILINE: i32 = 8;
 /// `.` matches newlines (`re.DOTALL`).
-pub const DOTALL: u32 = 16;
+pub const DOTALL: i32 = 16;
 /// Unicode matching (`re.UNICODE`): no-op for `str`, error for `bytes`.
-pub const UNICODE: u32 = 32;
+pub const UNICODE: i32 = 32;
 /// Whitespace and `#` comments ignored in the pattern (`re.VERBOSE`).
-pub const VERBOSE: u32 = 64;
+pub const VERBOSE: i32 = 64;
 /// ASCII-only classes and case folding (`re.ASCII`).
-pub const ASCII: u32 = 256;
+pub const ASCII: i32 = 256;
 
 /// Engine configuration derived from flag bits.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -33,7 +33,63 @@ pub struct Config {
     pub unicode: bool,
     /// The value reported from `Regex.flags`, mirroring CPython's
     /// `fix_flags` (UNICODE is forced on for str patterns without ASCII).
-    pub stored_flags: u32,
+    pub stored_flags: i32,
+}
+
+/// A `flags` argument: any Python int, as `re` takes it.
+///
+/// `re` reads the pattern type rules off the int's bits and converts it
+/// to a C int last, in `_sre.compile`. `bits` holds the low 32 bits (two's
+/// complement); `fits` is false for an int outside the C int range, which
+/// [`translate_arg`] reports after the pattern type rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlagsArg {
+    pub bits: i32,
+    pub fits: bool,
+}
+
+impl FlagsArg {
+    /// The default, `flags=0`.
+    pub const ZERO: FlagsArg = FlagsArg {
+        bits: 0,
+        fits: true,
+    };
+
+    /// Whether the int is non-zero (an out-of-range int always is).
+    pub fn is_set(self) -> bool {
+        self.bits != 0 || !self.fits
+    }
+}
+
+impl<'a, 'py> FromPyObject<'a, 'py> for FlagsArg {
+    type Error = PyErr;
+
+    fn extract(obj: pyo3::Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        match obj.extract::<i32>() {
+            Ok(bits) => Ok(FlagsArg { bits, fits: true }),
+            Err(err) if err.is_instance_of::<PyOverflowError>(obj.py()) => {
+                let low = obj.bitand(0xFFFF_FFFFu32)?.extract::<u32>()?;
+                Ok(FlagsArg {
+                    bits: low as i32,
+                    fits: false,
+                })
+            }
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// [`translate`] for a `flags` argument, in `re`'s order: the pattern
+/// type rules, then the C int range, then the bits only rurex refuses.
+/// The range error is CPython's own `OverflowError`.
+pub fn translate_arg(flags: FlagsArg, bytes_mode: bool) -> PyResult<Config> {
+    if !flags.fits {
+        check_mode(flags.bits, bytes_mode).map_err(PyValueError::new_err)?;
+        return Err(PyOverflowError::new_err(
+            "Python int too large to convert to C int",
+        ));
+    }
+    translate(flags.bits, bytes_mode).map_err(PyValueError::new_err)
 }
 
 /// Translate flag bits into an engine [`Config`].
@@ -41,32 +97,28 @@ pub struct Config {
 /// `bytes_mode` selects the pattern type (`bytes` versus `str`).
 /// Returns a `ValueError`-bound message on unsupported or contradictory
 /// flags; the messages match CPython's where CPython has them.
-pub fn translate(flags: u32, bytes_mode: bool) -> Result<Config, String> {
-    // Bits that exist in `re` but are not supported here or by the
-    // engine. TEMPLATE (1) was removed from `re` in Python 3.13.
-    for (bit, name) in [(1u32, "TEMPLATE"), (128, "DEBUG")] {
-        if flags & bit != 0 {
-            return Err(format!("unsupported flag: {name}"));
-        }
+///
+/// `flags` is signed like `re`'s C int. A negative value is a
+/// two's-complement bit pattern: it goes through the pattern type rules
+/// only, so its `TEMPLATE`, `DEBUG` and unknown high bits are accepted,
+/// as in `re`.
+pub fn translate(flags: i32, bytes_mode: bool) -> Result<Config, String> {
+    check_mode(flags, bytes_mode)?;
+    if bytes_mode && flags & 4 != 0 {
+        return Err("LOCALE is not supported by the rurex engine".to_string());
     }
-    if bytes_mode {
-        if flags & UNICODE != 0 {
-            return Err("cannot use UNICODE flag with a bytes pattern".to_string());
+    // Negative masks preserve unused bits without enabling template
+    // semantics or debug output.
+    if flags >= 0 {
+        for (bit, name) in [(1, "TEMPLATE"), (128, "DEBUG")] {
+            if flags & bit != 0 {
+                return Err(format!("unsupported flag: {name}"));
+            }
         }
-        if flags & 4 != 0 {
-            return Err("LOCALE is not supported by the rurex engine".to_string());
+        let unknown = flags & !(IGNORECASE | MULTILINE | DOTALL | UNICODE | VERBOSE | ASCII);
+        if unknown != 0 {
+            return Err(format!("unknown flag bits: 0x{unknown:x}"));
         }
-    } else {
-        if flags & 4 != 0 {
-            return Err("cannot use LOCALE flag with a str pattern".to_string());
-        }
-        if flags & (ASCII | UNICODE) == (ASCII | UNICODE) {
-            return Err("ASCII and UNICODE flags are incompatible".to_string());
-        }
-    }
-    let unknown = flags & !(IGNORECASE | MULTILINE | DOTALL | UNICODE | VERBOSE | ASCII);
-    if unknown != 0 {
-        return Err(format!("unknown flag bits: 0x{unknown:x}"));
     }
 
     // Bytes patterns use the engine's non-Unicode mode so `\w` and
@@ -84,6 +136,29 @@ pub fn translate(flags: u32, bytes_mode: bool) -> Result<Config, String> {
     })
 }
 
+/// The pattern type rules of CPython's `fix_flags`, which `re` applies
+/// before anything else looks at the flags.
+fn check_mode(flags: i32, bytes_mode: bool) -> Result<(), String> {
+    if bytes_mode {
+        if flags & UNICODE != 0 {
+            return Err("cannot use UNICODE flag with a bytes pattern".to_string());
+        }
+        // `re` refuses LOCALE on bytes only together with ASCII; rurex
+        // refuses it alone too, in `translate`, after the C int range.
+        if flags & (ASCII | 4) == (ASCII | 4) {
+            return Err("LOCALE is not supported by the rurex engine".to_string());
+        }
+    } else {
+        if flags & 4 != 0 {
+            return Err("cannot use LOCALE flag with a str pattern".to_string());
+        }
+        if flags & (ASCII | UNICODE) == (ASCII | UNICODE) {
+            return Err("ASCII and UNICODE flags are incompatible".to_string());
+        }
+    }
+    Ok(())
+}
+
 /// Scan pattern text (skipping escapes and character classes) and:
 ///
 /// - fold leading global inline groups `(?imsxa)` into extra flag
@@ -99,11 +174,11 @@ pub fn translate(flags: u32, bytes_mode: bool) -> Result<Config, String> {
 /// moves. An offset in the result goes through [`original_offset`] before
 /// an error or a warning reports it. The `Err` offset, of a global flag
 /// group that does not lead, is already one in `text`.
-pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32, Shifts), usize> {
+pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, i32, Shifts), usize> {
     let b = text.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
     let mut shifts = Shifts::new();
-    let mut extra: u32 = 0;
+    let mut extra: i32 = 0;
     let mut leading = true;
     let mut i = 0usize;
 
@@ -112,7 +187,7 @@ pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32, Shif
     // In verbose mode, leading whitespace and `#` comments are
     // transparent for the "flags at the start" rule (CPython: both
     // `(?x) a` and ` (?x) a` under VERBOSE compile).
-    let verbose_now = |extra: u32| verbose_arg || extra & VERBOSE != 0;
+    let verbose_now = |extra: i32| verbose_arg || extra & VERBOSE != 0;
 
     while i < b.len() {
         let c = b[i];
@@ -1758,6 +1833,99 @@ mod tests {
             translate(1 << 12, false).err().unwrap(),
             "unknown flag bits: 0x1000"
         );
+    }
+
+    #[test]
+    fn negative_masks_preserve_unused_bits_after_mode_checks() {
+        // The values `re` 3.13 gives: TEMPLATE, DEBUG and unknown high bits
+        // pass, UNICODE is forced on for a str pattern without ASCII.
+        for (flags, bytes_mode, stored) in [
+            (-512, false, -480),
+            (-512, true, -512),
+            (-256, false, -256),
+            (-255, false, -255),
+            (-128, true, -128),
+            (i32::MIN, false, i32::MIN | UNICODE),
+        ] {
+            let cfg = translate(flags, bytes_mode).unwrap();
+            assert_eq!(cfg.stored_flags, stored, "{flags} {bytes_mode}");
+        }
+        assert!(!translate(-256, false).unwrap().unicode);
+        assert!(translate(-254, false).unwrap().case_insensitive);
+        // The pattern type rules come first, for a negative value and for
+        // a positive one with a bit rurex refuses.
+        for (flags, bytes_mode, message) in [
+            (-1, false, "cannot use LOCALE flag with a str pattern"),
+            (-1, true, "cannot use UNICODE flag with a bytes pattern"),
+            (-224, false, "ASCII and UNICODE flags are incompatible"),
+            (-508, true, "LOCALE is not supported by the rurex engine"),
+            (1 | 4, false, "cannot use LOCALE flag with a str pattern"),
+            (
+                128 | 32,
+                true,
+                "cannot use UNICODE flag with a bytes pattern",
+            ),
+        ] {
+            assert_eq!(translate(flags, bytes_mode).err().unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn flags_arg_preserves_range_even_when_low_bits_are_zero() {
+        Python::attach(|py| {
+            for (value, bits, fits) in [
+                (0_i64, 0, true),
+                (i64::from(i32::MIN), i32::MIN, true),
+                (1 << 31, i32::MIN, false),
+                (1 << 32, 0, false),
+                (-(1 << 32) + 4, 4, false),
+            ] {
+                let arg = value
+                    .into_pyobject(py)
+                    .unwrap()
+                    .extract::<FlagsArg>()
+                    .unwrap();
+                assert_eq!(arg, FlagsArg { bits, fits });
+                assert_eq!(arg.is_set(), value != 0);
+            }
+        });
+    }
+
+    #[test]
+    fn an_int_outside_the_c_int_range_fails_after_the_pattern_type_rules() {
+        let wide = |bits| FlagsArg { bits, fits: false };
+        Python::attach(|py| {
+            // 2**32 + 4 and 2**32 - 1 break a pattern type rule first.
+            for (bits, bytes_mode, message) in [
+                (4, false, "cannot use LOCALE flag with a str pattern"),
+                (-1, true, "cannot use UNICODE flag with a bytes pattern"),
+            ] {
+                let err = translate_arg(wide(bits), bytes_mode).unwrap_err();
+                assert!(err.is_instance_of::<PyValueError>(py));
+                assert_eq!(err.value(py).to_string(), message);
+            }
+            // Then the range, before the bits only rurex refuses: 2**32,
+            // 2**32 + 1, 2**32 + 128, 2**32 + 4 on bytes, and 2**31.
+            for (bits, bytes_mode) in [
+                (0, false),
+                (1, false),
+                (128, true),
+                (4, true),
+                (i32::MIN, false),
+            ] {
+                let err = translate_arg(wide(bits), bytes_mode).unwrap_err();
+                assert!(err.is_instance_of::<PyOverflowError>(py));
+                assert_eq!(
+                    err.value(py).to_string(),
+                    "Python int too large to convert to C int"
+                );
+            }
+            let fits = FlagsArg {
+                bits: -256,
+                fits: true,
+            };
+            assert_eq!(translate_arg(fits, false).unwrap().stored_flags, -256);
+        });
     }
 
     #[test]
