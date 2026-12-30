@@ -1987,6 +1987,8 @@ def test_a_worker_serves_bursts_until_its_input_ends(
 
     # One thread's share of a loaded test run must not read as a stolen core.
     monkeypatch.setenv("RUREX_MIN_EFFICIENCY", "0")
+    on_darwin = sys.platform == "darwin"
+    expects_counter = on_darwin and not macos_is_virtual_machine()
     worker = ab.Worker(sys.executable, bench, 2, form, "", warmup=0)
     try:
         ready = worker.wait_ready()
@@ -2010,10 +2012,12 @@ def test_a_worker_serves_bursts_until_its_input_ends(
         assert reply["rejected"] is None
         # Two threads, three iterations each.
         assert reply["calls"] == (None if calls is None else 2 * 3 * calls)
-        if sys.platform == "darwin":
-            assert reply["instructions"] is None or reply["instructions"] > 0
-        else:
+        if not on_darwin:
             assert reply["instructions"] is None
+        elif expects_counter:
+            assert reply["instructions"] > 0
+        else:
+            assert reply["instructions"] is None or reply["instructions"] > 0
     assert replies[0]["check"]["kind"] == check_kind
     assert replies[0]["check"] == replies[1]["check"]
     # Only a burst that is asked for its check makes one.
@@ -2247,6 +2251,85 @@ def test_the_instruction_field_sits_where_the_sdk_puts_it():
     assert ctypes.sizeof(layout) == 16 + 35 * 8
 
 
+def _macos_sysctl_value(key):
+    """A macOS sysctl value, or None when the probe cannot be read."""
+    try:
+        result = subprocess.run(
+            ["sysctl", "-n", key], capture_output=True, text=True,
+            timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip()
+
+
+def macos_is_virtual_machine():
+    """Whether this macOS host is a virtual machine.
+
+    `kern.hv_vmm_present` is 1 under a hypervisor; some Apple
+    Virtualization guests instead expose a `Virtual*` `hw.model`. A failed
+    or unknown probe counts as bare hardware, so the counter tests stay
+    strict there rather than skipping."""
+    if sys.platform != "darwin":
+        return False
+    if _macos_sysctl_value("kern.hv_vmm_present") == "1":
+        return True
+    model = _macos_sysctl_value("hw.model")
+    return model is not None and model.startswith("Virtual")
+
+
+def _fake_sysctl(monkeypatch, answers):
+    calls = []
+
+    def run(argv, **options):
+        calls.append((argv, options))
+        answer = answers.get(argv[-1])
+        if isinstance(answer, BaseException):
+            raise answer
+        if answer is None:
+            return subprocess.CompletedProcess(argv, 1, "", "unknown oid")
+        return subprocess.CompletedProcess(argv, 0, answer, "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return calls
+
+
+@pytest.mark.parametrize("platform, answers, expected, queried", [
+    ("darwin", {"kern.hv_vmm_present": "1\n"}, True,
+     ["kern.hv_vmm_present"]),
+    ("darwin", {"kern.hv_vmm_present": "0\n",
+                "hw.model": "VirtualMac2,1\n"}, True,
+     ["kern.hv_vmm_present", "hw.model"]),
+    ("darwin", {"kern.hv_vmm_present": "0\n",
+                "hw.model": "MacBookPro18,3\n"}, False,
+     ["kern.hv_vmm_present", "hw.model"]),
+    ("darwin", {"kern.hv_vmm_present": "\n", "hw.model": "\n"}, False,
+     ["kern.hv_vmm_present", "hw.model"]),
+    ("darwin", {"kern.hv_vmm_present":
+                subprocess.TimeoutExpired(["sysctl"], 10),
+                "hw.model": "VirtualMac2,1\n"}, True,
+     ["kern.hv_vmm_present", "hw.model"]),
+    ("darwin", {"kern.hv_vmm_present": FileNotFoundError("sysctl"),
+                "hw.model": None}, False,
+     ["kern.hv_vmm_present", "hw.model"]),
+    ("linux", {}, False, []),
+], ids=["hypervisor-flag", "model-fallback", "hardware-model",
+        "empty-output", "probe-timeout", "missing-sysctl",
+        "other-platform"])
+def test_macos_virtual_machine_probe(
+        monkeypatch, platform, answers, expected, queried):
+    monkeypatch.setattr(sys, "platform", platform)
+    calls = _fake_sysctl(monkeypatch, answers)
+    assert macos_is_virtual_machine() is expected
+    assert [argv for argv, _ in calls] == [
+        ["sysctl", "-n", key] for key in queried]
+    for _, options in calls:
+        assert options["capture_output"] is True
+        assert options["text"] is True
+        assert options["timeout"] == 10
+
+
 def test_a_zero_instruction_count_is_unavailable(monkeypatch):
     class Info:
         ri_instructions = 0
@@ -2315,10 +2398,16 @@ def test_a_burst_without_an_instruction_count_is_refused():
 def test_the_instruction_counter_grows_with_the_work():
     before = measurement.instructions_retired()
     if before is None:
-        pytest.skip("this host reports no retired instructions")
+        assert macos_is_virtual_machine(), (
+            "a macOS host that is not a virtual machine reported no "
+            "retired instructions")
+        pytest.skip("this virtual machine reports no retired instructions")
+    assert before > 0
     for _ in range(100_000):
         pass
-    assert measurement.instructions_retired() - before > 100_000
+    after = measurement.instructions_retired()
+    assert after is not None
+    assert after - before > 100_000
 
 
 # --- what a burst counts, scores and checks ----------------------------

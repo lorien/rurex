@@ -34,10 +34,16 @@
   `proc_pid_rusage` error itself when the call raises; `instruction_count()`
   exits clearly on a `None` count; module docstring and `--instructions`
   help updated.
-- `tests/test_bench_harness.py`: the Darwin worker test accepts `None` or
-  a positive count; the instruction-growth test skips when the host
-  reports no counter; added tests for zero-to-`None`, the Darwin refusal,
-  the `OSError` refusal, the Darwin accepted path, a gate with one missing
+- `tests/test_bench_harness.py`: added
+  `macos_is_virtual_machine()` (`sysctl -n kern.hv_vmm_present`, then a
+  `hw.model` `Virtual*` fallback, failing closed as bare hardware); the
+  instruction-growth test skips only on a detected virtual machine
+  reporting no counter, otherwise requires a positive count and growth;
+  the Darwin worker test requires a positive count on bare hardware and
+  accepts `None` or a positive count on a detected virtual machine. Added
+  tests for the VM probe (both signals, empty output, timeout and missing
+  `sysctl`, and non-Darwin), zero-to-`None`, the Darwin refusal, the
+  `OSError` refusal, the Darwin accepted path, a gate with one missing
   instruction reading, and `instruction_count` on `None`.
 - `src/utf8.rs`: `fill_on_reuse` casts the cached UTF-8 pointer with
   `ptr.cast::<u8>()` instead of `ptr as *const u8`; on aarch64 Linux
@@ -55,9 +61,13 @@
   `.github/workflows/macos.yml` and `macos-retry.yml` and compared the
   triggers, job name, steps, and annotation check.
 - `spec/docs/testing.md:120` — macOS VM reports 0 for
-  `proc_pid_rusage` `ri_instructions`; instruction test skips and
+  `proc_pid_rusage` `ri_instructions`; the skip is gated by
+  `tests/test_bench_harness.py:macos_is_virtual_machine`, a host not
+  detected as a VM must report a positive counter in the growth and
+  worker tests, a VM with a positive counter is tested, and
   `--instructions` is refused — read `benchmarks/measurement.py`,
-  `benchmarks/ab.py:perf_required`, and the new tests; run `make check`.
+  `benchmarks/ab.py:perf_required`, and the new tests; run `make check`
+  and `make docs-report`.
 - `spec/docs/dev.md:214` — macOS per-process runnable-time wording kept
   as the original description of `measurement.py:process_times_s`, which
   returns a reading rather than treating zero as unavailable.
@@ -80,9 +90,10 @@
 
 - [open] `.github/workflows/macos-retry.yml` and the weekly `macos.yml`
   schedule cannot be exercised from a PR branch (both need the default
-  branch). After merge, dispatch `macos.yml` and read the retry log to
-  confirm the no-capacity-miss path; the capacity-miss retry path itself
-  needs a real capacity cancellation to observe.
+  branch). After merge, dispatch `macos.yml`, confirm the new counter
+  gate reads the runner's VM signals, and read the retry log to confirm
+  the no-capacity-miss path; the capacity-miss retry path itself needs a
+  real capacity cancellation to observe.
 - [open] macOS Python 3.10 and 3.14t cells were dropped in the collapse
   to one job; Linux x86 covers both and Linux arm64 covers 3.13. If
   Darwin-specific coverage of those versions becomes needed, add them as
@@ -128,3 +139,8 @@
 - `benchmarks/measurement.py:process_times_s` has no unavailable sentinel
   for `ri_runnable_time`; a zero value is returned as a real wait, so the
   document describes the code rather than implying the VM case is handled.
+- On macOS, `sysctl -n kern.hv_vmm_present` reports `1` under a
+  hypervisor; some Apple Virtualization guests also expose an `hw.model`
+  starting with `Virtual`. The test gate checks both and fails closed to
+  the strict hardware expectation when probes fail, because a virtual
+  machine that reports a positive counter is still a working counter.

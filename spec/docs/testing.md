@@ -121,7 +121,15 @@ last pass, on the plain release build. On a macOS virtual machine the
 kernel reports 0 for `proc_pid_rusage` `ri_instructions`, so
 `measurement.py:instructions_retired` returns `None` and the instruction
 counter test skips; `ab.py:perf_required` refuses `--instructions` on such
-a host. The exception is
+a host. The skip is gated by
+`tests/test_bench_harness.py:macos_is_virtual_machine` (`sysctl -n
+kern.hv_vmm_present`, then a `hw.model` `Virtual*` fallback): a host not
+detected as a virtual machine, including a failed probe, must report a
+positive counter in `test_the_instruction_counter_grows_with_the_work`
+and the Darwin branch of
+`test_a_worker_serves_bursts_until_its_input_ends`; a virtual machine
+that reports a positive counter is tested rather than skipped. The
+exception is
 `test_perf_counts_the_burst_and_nothing_before_or_after_it`: it runs the real
 worker through a stand-in that replaces the core selection, where the refusal
 is (`measurement.py:require_plain_build`), and the timed work.
