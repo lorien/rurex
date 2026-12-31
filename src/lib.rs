@@ -46,17 +46,17 @@ fn pattern_type_ptr(pattern: &Bound<'_, PyAny>) -> usize {
     pattern.get_type().as_ptr() as usize
 }
 
+/// The module pattern cache. `order` holds each key of `map` once, oldest
+/// first.
+///
+/// A `Regex` holds its pattern object, so releasing one can run a `str`
+/// subclass's `__del__`, which may call back into the module functions.
+/// Move an entry out of this cache, or out of the last hit, and release it
+/// only after the lock and the borrow are released.
 #[derive(Default)]
 struct CacheState {
     map: HashMap<CacheKey, Py<Regex>>,
     order: VecDeque<CacheKey>,
-}
-
-impl CacheState {
-    fn clear(&mut self) {
-        self.map.clear();
-        self.order.clear();
-    }
 }
 
 static CACHE: std::sync::LazyLock<Mutex<CacheState>> = std::sync::LazyLock::new(|| {
@@ -155,7 +155,7 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
             && slot.key.2 == flags
             && slot.key.1.as_slice() == text
         {
-            return Some(rx.clone_ref(py));
+            return Some((rx.clone_ref(py), None));
         }
         // Stage this pattern in the slot's own key buffer and ask the
         // shared cache with it.
@@ -166,32 +166,44 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
             .map
             .get(&slot.key)
             .map(|rx| rx.clone_ref(py))?;
-        slot.rx = Some(rx.clone_ref(py));
+        let previous = slot.rx.replace(rx.clone_ref(py));
         slot.generation = generation;
-        Some(rx)
+        Some((rx, previous))
     });
-    if let Some(rx) = hit {
+    if let Some((rx, previous)) = hit {
+        // The slot borrow is over: see `CacheState`.
+        drop(previous);
         return Ok(rx);
     }
 
     let rx = Py::new(py, Regex::build(pattern, flags)?)?;
     let key: CacheKey = (type_ptr, text.to_vec(), flags);
-    {
+    let (evicted, replaced) = {
         let mut cache = CACHE.lock().expect("pattern cache lock");
-        if cache.map.len() >= MAX_CACHE {
-            if let Some(oldest) = cache.order.pop_front() {
-                cache.map.remove(&oldest);
-            }
+        let evicted = if cache.map.len() >= MAX_CACHE
+            && let Some(oldest) = cache.order.pop_front()
+        {
+            cache.map.remove(&oldest)
+        } else {
+            None
+        };
+        // Another thread, or a warning hook during `build`, may have
+        // cached this key meanwhile: it then keeps its place in `order`.
+        let replaced = cache.map.insert(key.clone(), rx.clone_ref(py));
+        if replaced.is_none() {
+            cache.order.push_back(key);
         }
-        cache.map.insert(key.clone(), rx.clone_ref(py));
-        cache.order.push_back(key);
-    }
-    last_hit().with(|slot| {
+        (evicted, replaced)
+    };
+    let previous = last_hit().with(|slot| {
         let mut slot = slot.borrow_mut();
         slot.stage(type_ptr, flags, text);
-        slot.rx = Some(rx.clone_ref(py));
+        let previous = slot.rx.replace(rx.clone_ref(py));
         slot.generation = generation;
+        previous
     });
+    // Released after both updates, unlocked: see `CacheState`.
+    drop((evicted, replaced, previous));
     Ok(rx)
 }
 
@@ -284,7 +296,9 @@ fn compile_set(patterns: &Bound<'_, PyAny>, flags: u32) -> PyResult<RegexSet> {
 #[pyfunction]
 fn purge() {
     CACHE_GENERATION.fetch_add(1, Ordering::Relaxed);
-    CACHE.lock().expect("pattern cache lock").clear();
+    let cleared = std::mem::take(&mut *CACHE.lock().expect("pattern cache lock"));
+    // Released unlocked: see `CacheState`.
+    drop(cleared);
 }
 
 #[pyfunction]

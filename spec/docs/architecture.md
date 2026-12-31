@@ -220,7 +220,10 @@ stored program.
   Each pull borrows the iterator mutably (`borrow_scan`): a thread that finds
   it borrowed waits, detached, while the interpreter has a GIL, and raises
   `re`'s `ValueError: regular expression scanner already executing` without
-  one. No Python code runs under the borrow. The
+  one. The pull itself calls no Python code under the borrow. The one
+  exception is a refill that releases the GIL: when the thread attaches
+  again, PyO3 runs the releases that other threads queued, and those can run
+  a `__del__`. The
   haystack is immutable for the scan (a `str`, `bytes`, or the snapshot of a
   bytes-like input), so nothing the scan reads can change while the GIL is
   released. On a free-threaded build there is no GIL to release and the change
@@ -425,6 +428,16 @@ A pyclass must not need more than 16-byte alignment, so over-aligned state
 Everything else relies on PyO3 and the regex crates handling their own
 internals. Wrapper types own their data; nothing borrowed from Python
 outlives a call except through PyO3's checked lifetimes.
+
+Releasing a Python object can run Python code: a `str` subclass's `__del__`
+may call back into rurex on the same thread. A release under a lock then
+deadlocks, and one under a `RefCell` borrow panics. So move the old value
+out, finish the state updates, end the guard, and only then drop it:
+
+- a module cache entry that is evicted, replaced or purged, and the previous
+  front entry (`cached_compile` and `purge` in `src/lib.rs`);
+- the previous `Scanner.match` (`Scanner::scan` in `src/regex.rs`);
+- the previous cursor string (`remember_another` in `src/utf8.rs`).
 
 `offset_call` replaces PyO3's method descriptors of `Match.start` and
 `Match.end` when the module is imported. The replacements answer the call

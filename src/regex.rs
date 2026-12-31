@@ -4283,7 +4283,10 @@ impl Scanner {
                 .into_bound(py);
             let value = if action.is_callable() {
                 let m_obj: Py<Match> = m.into_pyobject(py).expect("infallible").unbind();
-                *last_match_cell.lock().expect("scanner lock") = Some(m_obj);
+                let previous = last_match_cell.lock().expect("scanner lock").replace(m_obj);
+                // Released unlocked: it can run a `str` subclass's
+                // `__del__`, which may read `match`.
+                drop(previous);
                 action.call1((self_obj.clone(), token))?.unbind()
             } else {
                 action.into_any().unbind()

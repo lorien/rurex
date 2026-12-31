@@ -42,8 +42,11 @@ They are backed by a bounded pattern cache exactly like `re`'s:
 keyed by pattern type, text, and flags; at most 512 entries with FIFO
 eviction. Each thread additionally keeps its most recent hit in front
 of the shared cache (compared by pattern type and bytes, no lock and
-no hashing), and `purge()` clears that front cache as well. All error paths are
-identical to `rurex.compile` since they share it. The compile-once
+no hashing), and `purge()` invalidates that front cache as well. It does
+not release the handle there: the handle, and so the pattern object, stays
+alive until a later call on that thread replaces it or the thread exits
+(the release is then queued, as for the string cursor below). All error
+paths are identical to `rurex.compile` since they share it. The compile-once
 advice still applies to hot loops, though a module call is now within a
 few percent of a compiled pattern's.
 
